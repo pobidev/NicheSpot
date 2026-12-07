@@ -20,14 +20,14 @@ export function AlbumCover({
       {/* Skeleton animado mientras descarga la portada */}
       {status === 'loading' && (
         <div className="absolute inset-0 cover-shimmer bg-inputbg flex items-center justify-center">
-          <IconDisc className={`${iconSize} text-muted/40 animate-spin`} style={{ animationDuration: '4s' }} />
+          <IconDisc className={`${iconSize} text-muted/40 animate-spin motion-reduce:animate-none`} style={{ animationDuration: '4s' }} />
         </div>
       )}
 
       {/* Fallback estilizado tipo vinilo si no existe portada o falla */}
       {status === 'error' ? (
         <div className="w-full h-full bg-gradient-to-br from-primarysubtle via-inputbg to-card border border-borderc/40 flex flex-col items-center justify-center p-2 text-center">
-          <div className="w-9 h-9 rounded-full bg-card/80 border border-primary/25 flex items-center justify-center text-primary shadow-xs">
+          <div className="w-9 h-9 rounded-full bg-card/80 border border-primary/25 flex items-center justify-center text-primarytext shadow-sm">
             <IconDisc className={iconSize} />
           </div>
           {showTitleFallback && alt && (
@@ -57,7 +57,7 @@ export default function AlbumCard({ album, onClick, compact, rightContent = null
     return (
       <div
         onClick={onClick}
-        className="group flex items-center gap-3 p-2.5 rounded-xl bg-card hover:bg-cardhover border border-borderc/40 hover:border-primary/35 cursor-pointer active:scale-[0.97] transition-all duration-200 shadow-xs hover:shadow-sm"
+        className="group flex items-center gap-3 p-2.5 rounded-xl bg-card hover:bg-cardhover border border-borderc/60 hover:border-primary/50 cursor-pointer active:scale-[0.98] transition-all duration-200 ease-out shadow-sm hover:shadow-md"
       >
         <AlbumCover
           src={album.cover_url}
@@ -67,14 +67,14 @@ export default function AlbumCard({ album, onClick, compact, rightContent = null
           iconSize="w-5 h-5"
         />
         <div className="min-w-0 flex-1">
-          <p className="text-sm font-semibold text-main truncate leading-tight group-hover:text-primary transition-colors">
+          <p className="text-sm font-semibold text-main truncate leading-tight group-hover:text-primarytext transition-colors">
             {album.title}
           </p>
           <p className="text-xs text-muted truncate mt-0.5">
             {album.artist}{album.year ? ` · ${album.year}` : ''}
           </p>
           {album.matched_track && (
-            <p className="text-[11px] text-primary truncate mt-1 flex items-center gap-1 font-medium">
+            <p className="text-[11px] text-primarytext truncate mt-1 flex items-center gap-1 font-medium">
               <IconMusic className="w-3 h-3 flex-shrink-0" />
               <span>{album.matched_track}</span>
             </p>
@@ -88,7 +88,7 @@ export default function AlbumCard({ album, onClick, compact, rightContent = null
   return (
     <div
       onClick={onClick}
-      className="bg-card border border-borderc/50 rounded-xl overflow-hidden shadow-xs hover:shadow-md hover:-translate-y-0.5 hover:border-primary/45 active:scale-[0.96] active:translate-y-0 cursor-pointer transition-all duration-200 flex flex-col group"
+      className="bg-card border border-borderc/60 rounded-xl overflow-hidden shadow-sm hover:shadow-md hover:-translate-y-0.5 hover:border-primary/50 active:scale-[0.97] active:translate-y-0 cursor-pointer transition-all duration-200 ease-out flex flex-col group"
     >
       <div className="relative aspect-square w-full bg-inputbg overflow-hidden">
         <AlbumCover
@@ -100,14 +100,14 @@ export default function AlbumCard({ album, onClick, compact, rightContent = null
           showTitleFallback
         />
         {album.matched_track && (
-          <div className="absolute bottom-1.5 inset-x-1.5 bg-black/85 backdrop-blur-xs text-white text-[10px] px-1.5 py-0.5 rounded truncate flex items-center gap-1">
-            <IconMusic className="w-2.5 h-2.5 flex-shrink-0 text-primary" />
+          <div className="absolute bottom-1.5 inset-x-1.5 bg-black/85 backdrop-blur-sm text-white text-[10px] px-1.5 py-0.5 rounded truncate flex items-center gap-1">
+            <IconMusic className="w-2.5 h-2.5 flex-shrink-0 text-primarylight" />
             <span className="truncate">{album.matched_track}</span>
           </div>
         )}
       </div>
       <div className="p-3 flex-1 flex flex-col justify-between">
-        <p className="font-semibold text-xs text-main line-clamp-1 leading-snug group-hover:text-primary transition-colors">
+        <p className="font-semibold text-xs text-main line-clamp-1 leading-snug group-hover:text-primarytext transition-colors">
           {album.title}
         </p>
         <p className="text-[11px] text-muted truncate mt-0.5">

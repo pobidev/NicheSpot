@@ -28,15 +28,28 @@ const MAX_FAVORITE_TRACKS = 10;
 
 function FriendDetail({ friendId }) {
   const navigate = useNavigate();
-  const [friend, setFriend] = useState(null);
-  const [favoriteAlbums, setFavoriteAlbums] = useState([]);
-  const [favoriteTracks, setFavoriteTracks] = useState([]);
+  const cachedFriends = api.peekCache('/api/friends');
+  const cachedAlbums = api.peekCache(`/api/albums/user-albums/user/${friendId}`);
+  const cachedFavs = api.peekCache(`/api/friends/${friendId}/favorites`);
+  const cachedFavTracks = api.peekCache(`/api/friends/${friendId}/favorite-tracks`);
+
+  const [friend, setFriend] = useState(() =>
+    Array.isArray(cachedFriends)
+      ? cachedFriends.find((fr) => String(fr.id) === String(friendId)) || null
+      : null
+  );
+  const [favoriteAlbums, setFavoriteAlbums] = useState(() =>
+    Array.isArray(cachedFavs) ? cachedFavs.slice(0, MAX_FAVORITE_ALBUMS) : []
+  );
+  const [favoriteTracks, setFavoriteTracks] = useState(() =>
+    Array.isArray(cachedFavTracks) ? cachedFavTracks.slice(0, MAX_FAVORITE_TRACKS) : []
+  );
   const [tab, setTab] = useState('listened');
   const [sortBy, setSortBy] = useState('recent');
   const [filterQuery, setFilterQuery] = useState('');
   const [page, setPage] = useState(1);
-  const [albums, setAlbums] = useState([]);
-  const [loading, setLoading] = useState(true);
+  const [albums, setAlbums] = useState(() => (Array.isArray(cachedAlbums) ? cachedAlbums : []));
+  const [loading, setLoading] = useState(() => cachedAlbums === undefined);
   const [showRecommend, setShowRecommend] = useState(false);
   const [searchQ, setSearchQ] = useState('');
   const [searchResults, setSearchResults] = useState([]);
@@ -44,10 +57,12 @@ function FriendDetail({ friendId }) {
   const [recommendMsg, setRecommendMsg] = useState(null);
   const [selectedAlbum, setSelectedAlbum] = useState(null);
   const [selectedIsFavorite, setSelectedIsFavorite] = useState(false);
-  const [friendsList, setFriendsList] = useState([]);
+  const [friendsList, setFriendsList] = useState(() => (Array.isArray(cachedFriends) ? cachedFriends : []));
 
   useEffect(() => {
-    setLoading(true);
+    if (api.peekCache(`/api/albums/user-albums/user/${friendId}`) === undefined) {
+      setLoading(true);
+    }
     Promise.all([
       api.getFriends().catch(() => []),
       api.getFriendAlbums(friendId).catch(() => []),
@@ -595,20 +610,29 @@ export default function Friends() {
   const navigate = useNavigate();
   const { user } = useAuth();
 
-  const [friends, setFriends] = useState([]);
-  const [pending, setPending] = useState([]);
-  const [recommendations, setRecommendations] = useState([]);
-  const [recNotifications, setRecNotifications] = useState([]);
-  const [allUsers, setAllUsers] = useState([]);
+  const cachedFriends = api.peekCache('/api/friends');
+  const cachedPending = api.peekCache('/api/friends/pending');
+  const cachedRecs = api.peekCache('/api/friends/recommendations');
+  const cachedNotifs = api.peekCache('/api/friends/recommendation-notifications');
+  const cachedUsers = api.peekCache('/api/friends/search');
+  const hasCachedData = cachedFriends !== undefined && cachedUsers !== undefined;
+
+  const [friends, setFriends] = useState(() => (Array.isArray(cachedFriends) ? cachedFriends : []));
+  const [pending, setPending] = useState(() => (Array.isArray(cachedPending) ? cachedPending : []));
+  const [recommendations, setRecommendations] = useState(() => (Array.isArray(cachedRecs) ? cachedRecs : []));
+  const [recNotifications, setRecNotifications] = useState(() => (Array.isArray(cachedNotifs) ? cachedNotifs : []));
+  const [allUsers, setAllUsers] = useState(() =>
+    Array.isArray(cachedUsers) ? cachedUsers : cachedUsers?.users || []
+  );
   const [userFilter, setUserFilter] = useState('');
   const [sendingTo, setSendingTo] = useState(null);
   const [sentIds, setSentIds] = useState(() => new Set());
   const [feedbackMsg, setFeedbackMsg] = useState(null);
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(() => !hasCachedData);
   const [selectedAlbum, setSelectedAlbum] = useState(null);
 
-  const loadData = useCallback(async () => {
-    setLoading(true);
+  const loadData = useCallback(async (silent = false) => {
+    if (!silent) setLoading(true);
     const [f, p, r, rn, u] = await Promise.all([
       api.getFriends().catch(() => []),
       api.getPending().catch(() => []),
@@ -627,8 +651,8 @@ export default function Friends() {
   }, []);
 
   useEffect(() => {
-    if (!id) loadData();
-  }, [id, loadData]);
+    if (!id) loadData(hasCachedData);
+  }, [id, loadData, hasCachedData]);
 
   const handleAddUser = async (targetUser) => {
     setSendingTo(targetUser.id);
@@ -653,12 +677,12 @@ export default function Friends() {
 
   const handleAccept = async (reqId) => {
     await api.acceptFriend(reqId).catch(console.error);
-    loadData();
+    loadData(true);
   };
 
   const handleReject = async (reqId) => {
     await api.removeFriend(reqId).catch(console.error);
-    loadData();
+    loadData(true);
   };
 
   const handleDismissRecommendation = async (rec, e) => {
@@ -706,7 +730,7 @@ export default function Friends() {
       tracks: action.tracks,
     });
     window.dispatchEvent(new Event('recommendations-updated'));
-    loadData();
+    loadData(true);
   };
 
   const friendIdsSet = useMemo(() => new Set(friends.map((f) => String(f.id))), [friends]);
@@ -936,10 +960,7 @@ export default function Friends() {
         ) : (
           <div className="text-center py-6 bg-card border border-borderc rounded-2xl px-4 flex flex-col items-center">
             <IconUsers className="w-6 h-6 text-muted mb-1.5" />
-            <p className="text-xs font-semibold text-main">Aún no tienes amigos añadidos</p>
-            <p className="text-[11px] text-muted mt-0.5">
-              Añade usuarios de la lista de abajo para compartir discos.
-            </p>
+            <p className="text-xs font-semibold text-main">Aún no tienes amigos</p>
           </div>
         )}
       </section>

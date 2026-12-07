@@ -9,35 +9,18 @@ import {
   IconClose,
   IconDisc,
   IconCheck,
-  IconSpinner,
   IconArrowLeft,
   IconArrowRight,
 } from '../components/Icons';
 
 const SEARCH_LIMIT = 18;
+const SKELETON_CARDS = Array.from({ length: 6 }, (_, i) => i);
+const SKELETON_FEED = Array.from({ length: 4 }, (_, i) => i);
 
 const SEARCH_TABS = [
-  {
-    id: 'artist',
-    label: 'Por Artista',
-    placeholder: 'Nombre del artista (ej: Nine Inch Nails, Radiohead, Daft Punk...)',
-    loadingText: 'Buscando discografía del artista...',
-    emptyHint: 'Comprueba el nombre del artista o prueba en "Por Álbum".',
-  },
-  {
-    id: 'album',
-    label: 'Por Álbum',
-    placeholder: 'Título del álbum (ej: The Downward Spiral, OK Computer...)',
-    loadingText: 'Buscando álbumes en MusicBrainz...',
-    emptyHint: 'Prueba con otro título o busca directamente "Por Artista".',
-  },
-  {
-    id: 'song',
-    label: 'Por Canción',
-    placeholder: 'Nombre de la canción (ej: Hurt, Bohemian Rhapsody...)',
-    loadingText: 'Buscando canciones y sus álbumes...',
-    emptyHint: 'Comprueba el título de la canción o prueba en "Por Álbum".',
-  },
+  { id: 'artist', label: 'Por Artista', placeholder: 'Buscar artista...' },
+  { id: 'album', label: 'Por Álbum', placeholder: 'Buscar álbum...' },
+  { id: 'song', label: 'Por Canción', placeholder: 'Buscar canción...' },
 ];
 
 function normalizeKey(artist, title) {
@@ -51,15 +34,25 @@ export default function Search() {
   const [totalPages, setTotalPages] = useState(1);
   const [totalResults, setTotalResults] = useState(0);
   const [results, setResults] = useState([]);
-  const [feed, setFeed] = useState([]);
-  const [userAlbums, setUserAlbums] = useState([]);
+  const cachedFeed = api.peekCache('/api/albums/feed');
+  const [feed, setFeed] = useState(() => (Array.isArray(cachedFeed) ? cachedFeed : []));
+  const [feedLoading, setFeedLoading] = useState(() => cachedFeed === undefined);
+  const [userAlbums, setUserAlbums] = useState(() => {
+    const cached = api.peekCache('/api/albums/user-albums');
+    return Array.isArray(cached) ? cached : [];
+  });
   const [selectedAlbum, setSelectedAlbum] = useState(null);
-  const [friends, setFriends] = useState([]);
+  const [friends, setFriends] = useState(() => {
+    const cached = api.peekCache('/api/friends');
+    return Array.isArray(cached) ? cached : [];
+  });
   const [loading, setLoading] = useState(false);
   const [searchError, setSearchError] = useState(null);
 
+  const hadCachedFeedRef = useRef(cachedFeed !== undefined);
   const requestSeqRef = useRef(0);
-  const activeTabMeta = SEARCH_TABS.find((t) => t.id === searchType) || SEARCH_TABS[0];
+  const activeTabIndex = Math.max(0, SEARCH_TABS.findIndex((t) => t.id === searchType));
+  const activeTabMeta = SEARCH_TABS[activeTabIndex];
 
   const refreshLibrary = useCallback(() => {
     api.getUserAlbums().then((data) => setUserAlbums(Array.isArray(data) ? data : [])).catch(() => {});
@@ -67,13 +60,30 @@ export default function Search() {
 
   useEffect(() => {
     refreshLibrary();
+    api.getFriends().then(setFriends).catch(() => setFriends([]));
   }, [refreshLibrary]);
 
   useEffect(() => {
-    api.getFriends().then(setFriends).catch(() => []);
-    if (!query.trim()) {
-      api.getFeed().then(setFeed).catch(() => setFeed([]));
+    if (query.trim()) return;
+    let active = true;
+    if (api.peekCache('/api/albums/feed') === undefined) {
+      setFeedLoading(true);
     }
+    api
+      .getFeed()
+      .then((data) => {
+        if (active) setFeed(Array.isArray(data) ? data : []);
+      })
+      .catch(() => {
+        if (active) setFeed([]);
+      })
+      .finally(() => {
+        if (active) setFeedLoading(false);
+      });
+
+    return () => {
+      active = false;
+    };
   }, [query]);
 
   // Mapa rápido para detectar si un álbum del buscador o feed ya está en la biblioteca del usuario
@@ -250,17 +260,22 @@ export default function Search() {
 
   return (
     <div className="p-4 space-y-4">
-      {/* Selector de 3 modos */}
-      <div className="p-1 bg-inputbg rounded-xl border border-borderc flex gap-1">
+      {/* Selector de 3 modos con indicador deslizante */}
+      <div className="relative p-1 bg-inputbg rounded-xl border border-borderc grid grid-cols-3">
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute top-1 bottom-1 left-1 w-[calc((100%-0.5rem)/3)] rounded-lg bg-primary shadow-sm transition-transform duration-200 ease-out"
+          style={{ transform: `translateX(${activeTabIndex * 100}%)` }}
+        />
         {SEARCH_TABS.map((tab) => (
           <button
             key={tab.id}
             type="button"
             onClick={() => handleTypeChange(tab.id)}
-            className={`flex-1 py-2 px-2 rounded-lg text-xs font-semibold transition-all flex items-center justify-center active:scale-[0.98] ${
+            className={`relative z-10 py-2 px-2 rounded-lg text-xs transition-colors duration-200 flex items-center justify-center active:scale-[0.98] ${
               searchType === tab.id
-                ? 'bg-primary text-white shadow-xs font-bold'
-                : 'text-muted hover:text-main'
+                ? 'text-onprimary font-bold'
+                : 'text-muted hover:text-main font-semibold'
             }`}
           >
             {tab.label}
@@ -278,13 +293,14 @@ export default function Search() {
             setPage(1);
           }}
           placeholder={activeTabMeta.placeholder}
-          className="w-full bg-inputbg border border-borderc rounded-xl py-2.5 pl-10 pr-9 text-xs text-main placeholder-muted focus:outline-none focus:border-primary transition-colors shadow-xs"
+          className="w-full bg-inputbg border border-borderc rounded-xl py-2.5 pl-10 pr-9 text-xs text-main placeholder-muted focus:outline-none focus:border-primary transition-colors shadow-sm"
         />
         <span className="absolute left-3 top-1/2 -translate-y-1/2 text-muted pointer-events-none">
           <IconSearch className="w-4 h-4" />
         </span>
         {query && (
           <button
+            type="button"
             onClick={() => {
               setQuery('');
               setPage(1);
@@ -299,14 +315,26 @@ export default function Search() {
       </div>
 
       {loading && (
-        <div className="flex flex-col items-center justify-center py-12 gap-2 text-muted">
-          <IconSpinner className="w-6 h-6 text-primary" />
-          <span className="text-xs">{activeTabMeta.loadingText}</span>
+        <div className="space-y-3" role="status" aria-live="polite" aria-label="Buscando">
+          <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+            {SKELETON_CARDS.map((i) => (
+              <div
+                key={i}
+                className="bg-card border border-borderc/60 rounded-xl overflow-hidden shadow-sm"
+              >
+                <div className="relative aspect-square w-full bg-inputbg overflow-hidden cover-shimmer" />
+                <div className="p-3 space-y-2">
+                  <div className="h-3 w-3/4 rounded bg-inputbg" />
+                  <div className="h-2.5 w-1/2 rounded bg-inputbg" />
+                </div>
+              </div>
+            ))}
+          </div>
         </div>
       )}
 
       {searchError && !loading && (
-        <div className="p-3 rounded-xl bg-red-500/15 border border-red-500/30 text-red-400 text-xs text-center font-medium">
+        <div className="p-3 rounded-xl bg-statuserror/10 border border-statuserror/30 text-statuserror text-xs text-center font-medium animate-fade-up">
           {searchError}
         </div>
       )}
@@ -335,7 +363,7 @@ export default function Search() {
                         type="button"
                         disabled={page <= 1}
                         onClick={() => handlePageChange(page - 1)}
-                        className="px-2.5 py-1 rounded-lg bg-card border border-borderc disabled:opacity-30 text-main text-xs font-semibold flex items-center gap-1 active:scale-95 transition-transform"
+                        className="px-2.5 py-1 rounded-lg bg-card border border-borderc disabled:opacity-40 text-main text-xs font-semibold flex items-center gap-1 active:scale-95 transition-transform"
                       >
                         <IconArrowLeft className="w-3 h-3" />
                         <span>Ant.</span>
@@ -344,7 +372,7 @@ export default function Search() {
                         type="button"
                         disabled={page >= totalPages}
                         onClick={() => handlePageChange(page + 1)}
-                        className="px-2.5 py-1 rounded-lg bg-card border border-borderc disabled:opacity-30 text-main text-xs font-semibold flex items-center gap-1 active:scale-95 transition-transform"
+                        className="px-2.5 py-1 rounded-lg bg-card border border-borderc disabled:opacity-40 text-main text-xs font-semibold flex items-center gap-1 active:scale-95 transition-transform"
                       >
                         <span>Sig.</span>
                         <IconArrowRight className="w-3 h-3" />
@@ -358,20 +386,23 @@ export default function Search() {
                   {results.map((album, i) => {
                     const matchedUa = findExistingUserAlbum(album);
                     return (
-                      <div key={`${album.external_id || i}-${page}-${i}`} className="relative">
+                      <div
+                        key={`${album.external_id || i}-${page}-${i}`}
+                        className="relative animate-stagger-item"
+                        style={{ '--stagger-i': Math.min(i, 10) }}
+                      >
                         <AlbumCard
                           album={album}
-                          userAlbum={matchedUa}
                           onClick={() => setSelectedAlbum(album)}
                         />
                         {matchedUa?.status && (
                           <span
-                            className={`absolute top-2 right-2 px-1.5 py-0.5 rounded-md text-[10px] font-bold shadow-xs pointer-events-none ${
+                            className={`absolute top-2 right-2 px-1.5 py-0.5 rounded-md text-[10px] font-bold shadow-sm pointer-events-none ${
                               matchedUa.status === 'listened'
-                                ? 'bg-primary text-white'
+                                ? 'bg-primary text-onprimary'
                                 : matchedUa.status === 'partially_listened'
-                                ? 'bg-amber-500 text-black'
-                                : 'bg-black/80 text-white'
+                                ? 'bg-amber-400 text-slate-950'
+                                : 'bg-slate-950/90 text-white'
                             }`}
                           >
                             {matchedUa.status === 'listened'
@@ -393,7 +424,7 @@ export default function Search() {
                       type="button"
                       disabled={page <= 1}
                       onClick={() => handlePageChange(page - 1)}
-                      className="px-3.5 py-1.5 rounded-xl bg-card border border-borderc disabled:opacity-30 text-main font-semibold shadow-xs flex items-center gap-1 active:scale-95 transition-transform"
+                      className="px-3.5 py-1.5 rounded-xl bg-card border border-borderc disabled:opacity-40 text-main font-semibold shadow-sm flex items-center gap-1 active:scale-95 transition-transform"
                     >
                       <IconArrowLeft className="w-3.5 h-3.5" />
                       <span>Anterior</span>
@@ -405,7 +436,7 @@ export default function Search() {
                       type="button"
                       disabled={page >= totalPages}
                       onClick={() => handlePageChange(page + 1)}
-                      className="px-3.5 py-1.5 rounded-xl bg-card border border-borderc disabled:opacity-30 text-main font-semibold shadow-xs flex items-center gap-1 active:scale-95 transition-transform"
+                      className="px-3.5 py-1.5 rounded-xl bg-card border border-borderc disabled:opacity-40 text-main font-semibold shadow-sm flex items-center gap-1 active:scale-95 transition-transform"
                     >
                       <span>Siguiente</span>
                       <IconArrowRight className="w-3.5 h-3.5" />
@@ -420,7 +451,6 @@ export default function Search() {
                     <IconSearch className="w-6 h-6" />
                   </div>
                   <p className="text-sm font-semibold text-main">No se encontraron resultados</p>
-                  <p className="text-xs text-muted mt-1">{activeTabMeta.emptyHint}</p>
                 </div>
               )
             )
@@ -429,13 +459,30 @@ export default function Search() {
               <h3 className="text-xs font-bold text-main uppercase tracking-wider px-0.5">
                 Actividad reciente de amigos
               </h3>
-              {feed.length > 0 ? (
+              {feedLoading ? (
+                <div className="space-y-2" role="status" aria-label="Cargando actividad reciente">
+                  {SKELETON_FEED.map((i) => (
+                    <div
+                      key={i}
+                      className="bg-card border border-borderc/60 rounded-xl p-3 flex items-center gap-3 shadow-sm"
+                    >
+                      <div className="relative w-12 h-12 rounded-lg bg-inputbg flex-shrink-0 overflow-hidden cover-shimmer" />
+                      <div className="flex-1 space-y-2">
+                        <div className="h-3.5 w-2/3 rounded bg-inputbg" />
+                        <div className="h-2.5 w-1/3 rounded bg-inputbg" />
+                        <div className="h-2.5 w-1/2 rounded bg-inputbg" />
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              ) : feed.length > 0 ? (
                 <div className="space-y-2">
                   {feed.map((item, i) => (
                     <div
                       key={item.user_album_id || i}
                       onClick={() => setSelectedAlbum(item)}
-                      className="group bg-card hover:bg-cardhover border border-borderc hover:border-primary rounded-xl p-3 flex items-center gap-3 cursor-pointer transition-all duration-200 shadow-xs active:scale-[0.98]"
+                      style={hadCachedFeedRef.current ? undefined : { '--stagger-i': Math.min(i, 10) }}
+                      className={`group ${hadCachedFeedRef.current ? '' : 'animate-stagger-item'} bg-card hover:bg-cardhover border border-borderc hover:border-primary/70 rounded-xl p-3 flex items-center gap-3 cursor-pointer transition-all duration-200 ease-out shadow-sm hover:shadow-md active:scale-[0.98]`}
                     >
                       <AlbumCover
                         src={item.cover_url}
@@ -444,11 +491,11 @@ export default function Search() {
                         imgClassName="group-hover:scale-105"
                       />
                       <div className="flex-1 min-w-0">
-                        <p className="text-sm font-semibold text-main truncate leading-tight group-hover:text-primary transition-colors">
+                        <p className="text-sm font-semibold text-main truncate leading-tight group-hover:text-primarytext transition-colors">
                           {item.title}
                         </p>
                         <p className="text-xs text-muted truncate mt-0.5">{item.artist}</p>
-                        <div className="text-[11px] text-primary font-medium mt-1 flex items-center gap-1.5 min-w-0">
+                        <div className="text-[11px] text-primarytext font-medium mt-1 flex items-center gap-1.5 min-w-0">
                           <UserAvatar
                             src={item.avatar_url}
                             name={item.display_name}
@@ -462,11 +509,11 @@ export default function Search() {
                               <IconCheck className="w-3 h-3 inline" />
                               <span>Escuchado</span>
                               {item.rating != null && (
-                                <span className="text-primary font-bold">({item.rating}/10)</span>
+                                <span className="text-primarytext font-bold">({item.rating}/10)</span>
                               )}
                             </span>
                           ) : item.status === 'partially_listened' ? (
-                            <span className="flex items-center gap-1 text-amber-400 flex-shrink-0">
+                            <span className="flex items-center gap-1 text-statuspartial flex-shrink-0">
                               <IconMusic className="w-3 h-3 inline" />
                               <span>Parcial</span>
                               {item.rating != null && (
@@ -485,14 +532,11 @@ export default function Search() {
                   ))}
                 </div>
               ) : (
-                <div className="text-center py-12 bg-card border border-borderc rounded-2xl p-6 flex flex-col items-center">
+                <div className="text-center py-12 bg-card border border-borderc rounded-2xl p-6 flex flex-col items-center animate-fade-up">
                   <div className="w-12 h-12 rounded-2xl bg-inputbg border border-borderc flex items-center justify-center text-muted mb-3">
                     <IconDisc className="w-6 h-6" />
                   </div>
                   <p className="text-sm font-semibold text-main">Sin actividad reciente</p>
-                  <p className="text-xs text-muted mt-1 max-w-xs">
-                    Elige arriba si quieres buscar por artista, álbum o canción, o añade amigos en la pestaña Amigos.
-                  </p>
                 </div>
               )}
             </div>

@@ -65,18 +65,23 @@ export default function Profile() {
   const { user, logout, updateUser } = useAuth();
   const { theme, setTheme, themes } = useTheme();
 
-  const [profile, setProfile] = useState(null);
+  const cachedProfile = api.peekCache('/api/profile');
+  const cachedAlbums = api.peekCache('/api/albums/user-albums');
+  const cachedFriends = api.peekCache('/api/friends');
+  const hasCachedProfileData = cachedProfile !== undefined && cachedAlbums !== undefined;
+
+  const [profile, setProfile] = useState(() => cachedProfile || null);
   const [tab, setTab] = useState('listened'); // 'listened' | 'partially_listened' | 'to_listen'
   const [sortBy, setSortBy] = useState('recent');
   const [filterQuery, setFilterQuery] = useState('');
   const [page, setPage] = useState(1);
-  const [albums, setAlbums] = useState([]);
-  const [friends, setFriends] = useState([]);
-  const [loading, setLoading] = useState(true);
+  const [albums, setAlbums] = useState(() => (Array.isArray(cachedAlbums) ? cachedAlbums : []));
+  const [friends, setFriends] = useState(() => (Array.isArray(cachedFriends) ? cachedFriends : []));
+  const [loading, setLoading] = useState(() => !hasCachedProfileData);
 
   // Edición de nombre visible
   const [editing, setEditing] = useState(false);
-  const [displayNameInput, setDisplayNameInput] = useState('');
+  const [displayNameInput, setDisplayNameInput] = useState(() => cachedProfile?.display_name || '');
   const [savingName, setSavingName] = useState(false);
 
   // Edición de foto de perfil
@@ -87,21 +92,32 @@ export default function Profile() {
   const avatarFileInputRef = useRef(null);
 
   // Last.fm
-  const [lastfmInput, setLastfmInput] = useState('');
+  const [lastfmInput, setLastfmInput] = useState(() => cachedProfile?.lastfm_username || '');
   const [savingLastfm, setSavingLastfm] = useState(false);
   const [syncing, setSyncing] = useState(false);
   const [syncJob, setSyncJob] = useState(null);
   const [syncMessage, setSyncMessage] = useState(null);
 
   // Top 10 álbumes favoritos
-  const [favoriteIds, setFavoriteIds] = useState([]);
+  const [favoriteIds, setFavoriteIds] = useState(() =>
+    Array.isArray(cachedProfile?.favorite_albums)
+      ? cachedProfile.favorite_albums
+          .map((item) => Number(item.id || item.album_id))
+          .filter(Boolean)
+          .slice(0, MAX_FAVORITE_ALBUMS)
+      : []
+  );
   const [favModalOpen, setFavModalOpen] = useState(false);
   const [favSearchQuery, setFavSearchQuery] = useState('');
   const [draftFavIds, setDraftFavIds] = useState([]);
   const [savingFavorites, setSavingFavorites] = useState(false);
 
   // Top 10 canciones favoritas
-  const [favoriteTracks, setFavoriteTracks] = useState([]);
+  const [favoriteTracks, setFavoriteTracks] = useState(() =>
+    Array.isArray(cachedProfile?.favorite_tracks)
+      ? cachedProfile.favorite_tracks.slice(0, MAX_FAVORITE_TRACKS)
+      : []
+  );
   const [trackModalOpen, setTrackModalOpen] = useState(false);
   const [trackSearchQuery, setTrackSearchQuery] = useState('');
   const [draftTracks, setDraftTracks] = useState([]);
@@ -144,8 +160,8 @@ export default function Profile() {
   }, []);
 
   useEffect(() => {
-    loadData(false);
-  }, [loadData]);
+    loadData(hasCachedProfileData);
+  }, [loadData, hasCachedProfileData]);
 
   // Consultar estado de sincronización en segundo plano si está activo
   useEffect(() => {
@@ -853,19 +869,17 @@ export default function Profile() {
       {/* 4. Álbumes Favoritos (hasta 10) */}
       <div className="bg-card border border-borderc rounded-2xl p-4 space-y-3 shadow-xs">
         <div className="flex items-center justify-between gap-2">
-          <div>
-            <h3 className="text-xs font-bold text-main uppercase tracking-wider flex items-center gap-1.5">
-              <IconStar className="w-3.5 h-3.5 text-primary fill-current" />
-              <span>Álbumes Favoritos</span>
-            </h3>
-            <p className="text-[11px] text-muted mt-0.5">
-              Visibles para tus amigos ({favoriteAlbums.length}/{MAX_FAVORITE_ALBUMS})
-            </p>
-          </div>
+          <h3 className="text-xs font-bold text-main uppercase tracking-wider flex items-center gap-1.5">
+            <IconStar className="w-3.5 h-3.5 text-primarytext fill-current" />
+            <span>Álbumes Favoritos</span>
+            <span className="text-[11px] font-medium text-muted normal-case">
+              {favoriteAlbums.length}/{MAX_FAVORITE_ALBUMS}
+            </span>
+          </h3>
           <button
             type="button"
             onClick={openFavoritesModal}
-            className="px-3 py-1.5 rounded-xl bg-primarysubtle border border-primary/50 text-primary text-xs font-semibold hover:bg-primary hover:text-white transition-colors"
+            className="px-3 py-1.5 rounded-xl bg-primarysubtle border border-primary/50 text-primarytext text-xs font-semibold hover:bg-primary hover:text-onprimary transition-colors"
           >
             Elegir
           </button>
@@ -902,8 +916,7 @@ export default function Profile() {
           </div>
         ) : (
           <p className="text-xs text-muted bg-inputbg/60 border border-borderc/60 rounded-xl p-3 text-center">
-            Pulsa <strong className="text-main">Elegir</strong> para destacar hasta{' '}
-            {MAX_FAVORITE_ALBUMS} álbumes de tu lista de escuchados.
+            Sin álbumes favoritos
           </p>
         )}
       </div>
@@ -911,20 +924,17 @@ export default function Profile() {
       {/* 5. Top 10 Canciones Favoritas */}
       <div className="bg-card border border-borderc rounded-2xl p-4 space-y-3 shadow-xs">
         <div className="flex items-center justify-between gap-2">
-          <div>
-            <h3 className="text-xs font-bold text-main uppercase tracking-wider flex items-center gap-1.5">
-              <IconMusic className="w-3.5 h-3.5 text-primary" />
-              <span>Top 10 Canciones Favoritas</span>
-            </h3>
-            <p className="text-[11px] text-muted mt-0.5">
-              Visibles en tu perfil para tus amigos ({favoriteTracks.length}/
-              {MAX_FAVORITE_TRACKS})
-            </p>
-          </div>
+          <h3 className="text-xs font-bold text-main uppercase tracking-wider flex items-center gap-1.5">
+            <IconMusic className="w-3.5 h-3.5 text-primarytext" />
+            <span>Canciones Favoritas</span>
+            <span className="text-[11px] font-medium text-muted normal-case">
+              {favoriteTracks.length}/{MAX_FAVORITE_TRACKS}
+            </span>
+          </h3>
           <button
             type="button"
             onClick={openTrackModal}
-            className="px-3 py-1.5 rounded-xl bg-primarysubtle border border-primary/50 text-primary text-xs font-semibold hover:bg-primary hover:text-white transition-colors"
+            className="px-3 py-1.5 rounded-xl bg-primarysubtle border border-primary/50 text-primarytext text-xs font-semibold hover:bg-primary hover:text-onprimary transition-colors"
           >
             Elegir
           </button>
@@ -952,8 +962,7 @@ export default function Profile() {
           </div>
         ) : (
           <p className="text-xs text-muted bg-inputbg/60 border border-borderc/60 rounded-xl p-3 text-center">
-            Pulsa <strong className="text-main">Elegir</strong> para seleccionar hasta{' '}
-            {MAX_FAVORITE_TRACKS} canciones favoritas.
+            Sin canciones favoritas
           </p>
         )}
       </div>
@@ -1125,12 +1134,10 @@ export default function Profile() {
               <IconRadio className="w-4 h-4" />
             </div>
             <div className="min-w-0">
-              <h3 className="text-xs font-bold text-main">Sincronización con Last.fm</h3>
-              <p className="text-[11px] text-muted truncate">
-                {profile?.lastfm_username
-                  ? `Conectado como @${profile.lastfm_username}`
-                  : 'Importa tus álbumes escuchados y parciales'}
-              </p>
+              <h3 className="text-xs font-bold text-main">Last.fm</h3>
+              {profile?.lastfm_username && (
+                <p className="text-[11px] text-muted truncate">@{profile.lastfm_username}</p>
+              )}
             </div>
           </div>
 
@@ -1365,9 +1372,6 @@ export default function Profile() {
               : tab === 'partially_listened'
               ? 'Aún no tienes álbumes escuchados parcialmente'
               : 'Tu lista "Por escuchar" está vacía'}
-          </p>
-          <p className="text-xs text-muted mt-1 max-w-xs">
-            Usa el buscador para añadir discos o sincroniza tu historial desde Last.fm.
           </p>
         </div>
       )}
@@ -1746,12 +1750,7 @@ export default function Profile() {
           >
             <div className="relative bg-card border border-borderc rounded-2xl w-full max-w-md max-h-[85dvh] overflow-y-auto p-5 space-y-4 shadow-2xl">
               <div className="flex items-center justify-between">
-                <div>
-                  <h3 className="text-sm font-bold text-main">Elige un tema</h3>
-                  <p className="text-[11px] text-muted">
-                    Oscuros, claros y colores de acento
-                  </p>
-                </div>
+                <h3 className="text-sm font-bold text-main">Elige un tema</h3>
                 <button
                   type="button"
                   onClick={() => setThemeModalOpen(false)}
@@ -1763,7 +1762,7 @@ export default function Profile() {
 
               <div className="space-y-2">
                 <p className="text-[10px] font-bold text-muted uppercase tracking-wider">
-                  Temas oscuros
+                  Temas oscuros ({darkThemes.length})
                 </p>
                 <div className="grid grid-cols-2 gap-2">
                   {darkThemes.map((t) => {
@@ -1780,11 +1779,16 @@ export default function Profile() {
                         }`}
                       >
                         <span
-                          className="w-4 h-4 rounded-full flex-shrink-0 border border-white/20"
-                          style={{ backgroundColor: t.color }}
-                        />
+                          className="w-5 h-5 rounded-full flex-shrink-0 border border-white/25 flex items-center justify-center"
+                          style={{ backgroundColor: t.bg }}
+                        >
+                          <span
+                            className="w-2.5 h-2.5 rounded-full"
+                            style={{ backgroundColor: t.color }}
+                          />
+                        </span>
                         <span className="text-xs truncate flex-1">{t.name}</span>
-                        {active && <IconCheck className="w-3.5 h-3.5 text-primary flex-shrink-0" />}
+                        {active && <IconCheck className="w-3.5 h-3.5 text-primarytext flex-shrink-0" />}
                       </button>
                     );
                   })}
@@ -1793,7 +1797,7 @@ export default function Profile() {
 
               <div className="space-y-2">
                 <p className="text-[10px] font-bold text-muted uppercase tracking-wider">
-                  Temas claros
+                  Temas claros ({lightThemes.length})
                 </p>
                 <div className="grid grid-cols-2 gap-2">
                   {lightThemes.map((t) => {
@@ -1810,11 +1814,16 @@ export default function Profile() {
                         }`}
                       >
                         <span
-                          className="w-4 h-4 rounded-full flex-shrink-0 border border-black/15"
-                          style={{ backgroundColor: t.color }}
-                        />
+                          className="w-5 h-5 rounded-full flex-shrink-0 border border-black/20 flex items-center justify-center"
+                          style={{ backgroundColor: t.bg }}
+                        >
+                          <span
+                            className="w-2.5 h-2.5 rounded-full"
+                            style={{ backgroundColor: t.color }}
+                          />
+                        </span>
                         <span className="text-xs truncate flex-1">{t.name}</span>
-                        {active && <IconCheck className="w-3.5 h-3.5 text-primary flex-shrink-0" />}
+                        {active && <IconCheck className="w-3.5 h-3.5 text-primarytext flex-shrink-0" />}
                       </button>
                     );
                   })}

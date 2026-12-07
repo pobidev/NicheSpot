@@ -1,6 +1,8 @@
+import { useEffect } from 'react';
 import { BrowserRouter, Routes, Route, Navigate, useLocation } from 'react-router-dom';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { ThemeProvider } from './context/ThemeContext';
+import { prefetchTabData } from './api';
 import BottomNav from './components/BottomNav';
 import Login from './pages/Login';
 import Search from './pages/Search';
@@ -26,6 +28,10 @@ function AnimatedRoutes() {
 
 function AppRoutes() {
   const { token } = useAuth();
+
+  useEffect(() => {
+    if (token) prefetchTabData();
+  }, [token]);
 
   if (!token) return <Login />;
 
