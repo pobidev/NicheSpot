@@ -119,8 +119,21 @@ db.exec(`
     artist_norm TEXT NOT NULL,
     album_norm TEXT NOT NULL,
     tracks_json TEXT NOT NULL,
+    cover_url TEXT,
+    year TEXT,
     updated_at TEXT DEFAULT (datetime('now')),
     PRIMARY KEY (artist_norm, album_norm)
+  );
+
+  CREATE TABLE IF NOT EXISTS track_album_cache (
+    artist_norm TEXT NOT NULL,
+    track_norm TEXT NOT NULL,
+    album_title TEXT,
+    artist_name TEXT,
+    cover_url TEXT,
+    year TEXT,
+    updated_at TEXT DEFAULT (datetime('now')),
+    PRIMARY KEY (artist_norm, track_norm)
   );
 
   CREATE TABLE IF NOT EXISTS app_settings (
@@ -186,6 +199,12 @@ const columnMigrations = [
   'ALTER TABLE users ADD COLUMN lastfm_synced_user TEXT',
   'ALTER TABLE users ADD COLUMN avatar_url TEXT',
   'ALTER TABLE user_albums ADD COLUMN pending_recommendation INTEGER NOT NULL DEFAULT 0',
+  'ALTER TABLE users ADD COLUMN scrobble_token TEXT',
+  'ALTER TABLE users ADD COLUMN last_scrobble_at TEXT',
+  'ALTER TABLE users ADD COLUMN last_scrobble_track TEXT',
+  "ALTER TABLE user_lastfm_tracks ADD COLUMN source TEXT DEFAULT 'lastfm'",
+  'ALTER TABLE album_tracklists_cache ADD COLUMN cover_url TEXT',
+  'ALTER TABLE album_tracklists_cache ADD COLUMN year TEXT',
 ];
 
 for (const sql of columnMigrations) {
@@ -194,6 +213,16 @@ for (const sql of columnMigrations) {
   } catch {
     // Column already exists
   }
+}
+
+try {
+  db.exec(`
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_users_scrobble_token
+    ON users(scrobble_token)
+    WHERE scrobble_token IS NOT NULL;
+  `);
+} catch {
+  // Index already exists
 }
 
 // Clean any potential duplicate entries across sources for the same user and album title + artist

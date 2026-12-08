@@ -9,6 +9,7 @@ import Login from './pages/Login';
 import Search from './pages/Search';
 import Friends from './pages/Friends';
 import Profile from './pages/Profile';
+import Sync from './pages/Sync';
 
 function AnimatedRoutes() {
   const location = useLocation();
@@ -21,6 +22,7 @@ function AnimatedRoutes() {
         <Route path="/friends" element={<Friends />} />
         <Route path="/friends/:id" element={<Friends />} />
         <Route path="/profile" element={<Profile />} />
+        <Route path="/profile/sync" element={<Sync />} />
         <Route path="*" element={<Navigate to="/search" replace />} />
       </Routes>
     </main>

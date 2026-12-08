@@ -1,5 +1,6 @@
 import { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import { createPortal } from 'react-dom';
+import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import { useTheme } from '../context/ThemeContext';
 import * as api from '../api';
@@ -58,6 +59,7 @@ function compressAvatarFile(file) {
 }
 
 export default function Profile() {
+  const navigate = useNavigate();
   const { user, logout, updateUser } = useAuth();
   const { theme, setTheme, themes } = useTheme();
 
@@ -87,9 +89,7 @@ export default function Profile() {
   const [avatarError, setAvatarError] = useState('');
   const avatarFileInputRef = useRef(null);
 
-  // Last.fm
-  const [lastfmInput, setLastfmInput] = useState(() => cachedProfile?.lastfm_username || '');
-  const [savingLastfm, setSavingLastfm] = useState(false);
+  // Sincronización
   const [syncing, setSyncing] = useState(false);
   const [syncJob, setSyncJob] = useState(null);
   const [syncMessage, setSyncMessage] = useState(null);
@@ -185,7 +185,6 @@ export default function Profile() {
       setFriends(f || []);
       if (p) {
         setDisplayNameInput(p.display_name || '');
-        setLastfmInput(p.lastfm_username || '');
         const initialFavIds = Array.isArray(p.favorite_albums)
           ? p.favorite_albums
               .map((item) => Number(item.id || item.album_id))
@@ -207,9 +206,7 @@ export default function Profile() {
     let timer = null;
     const pollSyncStatus = async () => {
       try {
-        const statusFn = api.getLastfmSyncStatus || api.getSyncLastfmStatus;
-        if (!statusFn) return;
-        const job = await statusFn();
+        const job = await api.getSyncStatus();
         if (!job || job.status === 'idle') return;
 
         setSyncJob(job);
@@ -262,40 +259,27 @@ export default function Profile() {
   );
   const toListen = useMemo(() => albums.filter((a) => a.status === 'to_listen'), [albums]);
 
-  // Estadísticas limpias: Colección total, Artistas únicos, Nota media y Distribución 1-10
+  // Estadísticas: Colección total, Artistas únicos y Nota media
   const stats = useMemo(() => {
     let ratingSum = 0;
     let ratedCount = 0;
     const artistSet = new Set();
-    const scoreBuckets = Array.from({ length: 10 }, (_, idx) => ({
-      score: idx + 1,
-      count: 0,
-    }));
 
     for (const a of albums) {
       const hasRating = a.rating != null && Number(a.rating) >= 1 && Number(a.rating) <= 10;
-      const numericRating = hasRating ? Math.round(Number(a.rating)) : null;
-
       if (hasRating) {
         ratingSum += Number(a.rating);
         ratedCount += 1;
-        scoreBuckets[numericRating - 1].count += 1;
       }
-
       if (a.artist) {
         artistSet.add(a.artist.trim().toLowerCase());
       }
     }
 
-    const maxBucketCount = Math.max(1, ...scoreBuckets.map((b) => b.count));
-
     return {
       totalCollection: albums.length,
       uniqueArtists: artistSet.size,
       avgRating: ratedCount > 0 ? (ratingSum / ratedCount).toFixed(1) : '—',
-      ratedCount,
-      scoreBuckets,
-      maxBucketCount,
     };
   }, [albums]);
 
@@ -472,63 +456,21 @@ export default function Profile() {
     }
   };
 
-  const handleSaveLastfmUser = async () => {
-    const cleanLastfm = lastfmInput.trim();
-    setSavingLastfm(true);
-    setSyncMessage(null);
-    try {
-      const updated = await api.updateProfile({
-        display_name: profile?.display_name || user?.display_name || '',
-        lastfm_username: cleanLastfm,
-      });
-      setProfile((prev) => ({ ...prev, ...updated }));
-      updateUser({ ...user, lastfm_username: cleanLastfm });
-      setSyncMessage({
-        type: 'success',
-        text: cleanLastfm
-          ? `Usuario de Last.fm guardado (@${cleanLastfm}). Ya puedes sincronizar.`
-          : 'Usuario de Last.fm desvinculado.',
-      });
-    } catch (err) {
-      setSyncMessage({
-        type: 'error',
-        text: err.message || 'No se pudo guardar el usuario de Last.fm',
-      });
-    } finally {
-      setSavingLastfm(false);
-    }
-  };
-
   const handleSync = async () => {
-    const cleanLastfm = lastfmInput.trim();
-    if (!cleanLastfm) {
-      setSyncMessage({
-        type: 'error',
-        text: 'Introduce primero tu nombre de usuario de Last.fm.',
-      });
+    if (!profile?.lastfm_username) {
+      navigate('/profile/sync');
       return;
     }
 
     setSyncing(true);
     setSyncMessage(null);
     try {
-      if (cleanLastfm !== (profile?.lastfm_username || '').trim()) {
-        const updated = await api.updateProfile({
-          display_name: profile?.display_name || user?.display_name || '',
-          lastfm_username: cleanLastfm,
-        });
-        setProfile((prev) => ({ ...prev, ...updated }));
-        updateUser({ ...user, lastfm_username: cleanLastfm });
-      }
-
       const res = await api.syncLastfm();
       if (res?.started && res?.job) {
         setSyncJob(res.job);
-        const statusFn = api.getLastfmSyncStatus || api.getSyncLastfmStatus;
         const poll = async () => {
           try {
-            if (!statusFn) return;
-            const job = await statusFn();
+            const job = await api.getSyncStatus();
             setSyncJob(job);
             if (job.status === 'running') {
               setTimeout(poll, 1800);
@@ -543,7 +485,7 @@ export default function Profile() {
               setSyncing(false);
               setSyncMessage({
                 type: 'error',
-                text: job.error || 'Error al sincronizar con Last.fm',
+                text: job.error || 'Error al sincronizar',
               });
             }
           } catch {
@@ -553,19 +495,12 @@ export default function Profile() {
         setTimeout(poll, 1500);
       } else {
         setSyncing(false);
-        setSyncMessage({
-          type: 'success',
-          text:
-            res.message ||
-            `Sincronizados ${res.imported} nuevos álbumes (total: ${res.total_found || res.imported})`,
-        });
-        loadData(true);
       }
     } catch (err) {
       setSyncing(false);
       setSyncMessage({
         type: 'error',
-        text: err.message || 'Error al sincronizar con Last.fm',
+        text: err.message || 'Error al sincronizar',
       });
     }
   };
@@ -817,158 +752,56 @@ export default function Profile() {
         )}
       </div>
 
-      {/* 5. Estadísticas detalladas: Gráfico de Notas */}
-      {stats.totalCollection > 0 && (
-        <div className="bg-card border border-borderc rounded-2xl p-4 space-y-4 shadow-xs">
-          {/* Gráfico visual para medias y distribución de notas (1 a 10) */}
-          <div className="space-y-2.5">
-            <div className="flex items-center justify-between gap-2">
-              <div>
-                <p className="text-[11px] font-bold text-main uppercase tracking-wider">
-                  Gráfico de puntuaciones
-                </p>
-                <p className="text-[11px] text-muted">
-                  {stats.ratedCount}{' '}
-                  {stats.ratedCount === 1 ? 'álbum valorado' : 'álbumes valorados'}
-                </p>
-              </div>
-
-              <div className="px-2.5 py-1 rounded-xl bg-primarysubtle border border-primary/40 flex items-center gap-1.5">
-                <IconStar className="w-3.5 h-3.5 text-primary fill-current" />
-                <span className="text-xs font-extrabold text-primary">
-                  Media: {stats.avgRating}
-                </span>
-              </div>
-            </div>
-
-            <div className="p-3.5 rounded-xl bg-inputbg/70 border border-borderc">
-              <div className="relative h-[104px] flex items-end justify-between gap-1.5">
-                {/* Líneas guía horizontales */}
-                <div className="pointer-events-none absolute inset-x-0 bottom-[38px] border-t border-dashed border-borderc/60" />
-                <div className="pointer-events-none absolute inset-x-0 bottom-[76px] border-t border-dashed border-borderc/60" />
-
-                {stats.scoreBuckets.map((bucket) => {
-                  const count = Number(bucket.count) || 0;
-                  const maxCount = Math.max(1, Number(stats.maxBucketCount) || 1);
-                  const maxBarPx = 76;
-                  const barPx =
-                    count > 0 ? Math.max(16, Math.round((count / maxCount) * maxBarPx)) : 0;
-
-                  const barColor =
-                    bucket.score >= 9
-                      ? 'var(--color-primary, #f59e0b)'
-                      : bucket.score >= 7
-                      ? 'var(--color-primary, #eab308)'
-                      : bucket.score >= 5
-                      ? '#f59e0b'
-                      : '#38bdf8';
-
-                  return (
-                    <div
-                      key={bucket.score}
-                      className="relative z-10 flex-1 h-full flex flex-col items-center justify-end"
-                      title={`Nota ${bucket.score}: ${count} ${
-                        count === 1 ? 'álbum' : 'álbumes'
-                      }`}
-                    >
-                      {count > 0 && (
-                        <span className="text-[10px] font-bold text-main leading-none mb-1">
-                          {count}
-                        </span>
-                      )}
-
-                      {count > 0 ? (
-                        <div
-                          className="w-full max-w-[22px] rounded-t-md transition-all duration-300"
-                          style={{
-                            height: `${barPx}px`,
-                            backgroundColor: barColor,
-                            opacity: bucket.score >= 7 && bucket.score < 9 ? 0.8 : 1,
-                          }}
-                        />
-                      ) : (
-                        <div className="w-full max-w-[22px] h-[3px] rounded-full bg-borderc/40" />
-                      )}
-                    </div>
-                  );
-                })}
-              </div>
-
-              {/* Etiquetas del 1 al 10 */}
-              <div className="flex items-center justify-between gap-1.5 pt-1.5 mt-1 border-t border-borderc">
-                {stats.scoreBuckets.map((bucket) => {
-                  const hasAlbums = (Number(bucket.count) || 0) > 0;
-                  return (
-                    <span
-                      key={`label-${bucket.score}`}
-                      className={`flex-1 text-center text-[10px] font-bold ${
-                        hasAlbums ? 'text-main' : 'text-muted/60'
-                      }`}
-                    >
-                      {bucket.score}
-                    </span>
-                  );
-                })}
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* 7. Sincronización con Last.fm */}
-      <div className="bg-card border border-borderc rounded-2xl p-4 space-y-3 shadow-xs">
+      {/* 5. Sincronizar historial (Spotify, YT Music, Apple Music, Last.fm) */}
+      <div className="bg-card border border-borderc rounded-2xl p-4 space-y-2.5 shadow-xs">
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2 min-w-0">
             <div className="w-8 h-8 rounded-xl bg-primarysubtle text-primary flex items-center justify-center flex-shrink-0">
               <IconRadio className="w-4 h-4" />
             </div>
             <div className="min-w-0">
-              <h3 className="text-xs font-bold text-main">Last.fm</h3>
-              {profile?.lastfm_username && (
-                <p className="text-[11px] text-muted truncate">@{profile.lastfm_username}</p>
-              )}
+              <h3 className="text-xs font-bold text-main">Sincronizar historial</h3>
+              <p className="text-[11px] text-muted truncate">
+                {profile?.lastfm_username
+                  ? `Last.fm @${profile.lastfm_username}`
+                  : profile?.last_scrobble_track
+                    ? profile.last_scrobble_track
+                    : 'Spotify · YT Music · Apple Music · Last.fm'}
+              </p>
             </div>
           </div>
 
-          <button
-            type="button"
-            onClick={handleSync}
-            disabled={syncing || !lastfmInput.trim()}
-            className="px-3 py-1.5 rounded-xl bg-primary hover:bg-primaryhover disabled:opacity-50 text-white text-xs font-semibold transition-colors flex items-center gap-1.5 flex-shrink-0 active:scale-95 shadow-xs"
-          >
-            {syncing ? (
-              <IconSpinner className="w-3.5 h-3.5" />
-            ) : (
-              <IconRefresh className="w-3.5 h-3.5" />
+          <div className="flex items-center gap-1.5 flex-shrink-0">
+            {profile?.lastfm_username && (
+              <button
+                type="button"
+                onClick={handleSync}
+                disabled={syncing}
+                title="Sincronizar Last.fm"
+                className="p-2 rounded-xl bg-inputbg hover:bg-cardhover border border-borderc text-main transition-colors disabled:opacity-50 active:scale-95"
+              >
+                {syncing ? (
+                  <IconSpinner className="w-3.5 h-3.5 text-primary" />
+                ) : (
+                  <IconRefresh className="w-3.5 h-3.5" />
+                )}
+              </button>
             )}
-            <span>{syncing ? 'Sincronizando...' : 'Sincronizar'}</span>
-          </button>
-        </div>
-
-        <div className="flex gap-2">
-          <input
-            type="text"
-            value={lastfmInput}
-            onChange={(e) => setLastfmInput(e.target.value)}
-            placeholder="Tu usuario de Last.fm"
-            className="flex-1 bg-inputbg border border-borderc rounded-xl px-3 py-2 text-xs text-main placeholder-muted focus:outline-none focus:border-primary"
-          />
-          {lastfmInput.trim() !== (profile?.lastfm_username || '').trim() && (
             <button
               type="button"
-              disabled={savingLastfm}
-              onClick={handleSaveLastfmUser}
-              className="px-3 py-2 rounded-xl bg-inputbg hover:bg-cardhover border border-borderc text-xs font-semibold text-main transition-colors"
+              onClick={() => navigate('/profile/sync')}
+              className="px-3 py-1.5 rounded-xl bg-primary hover:bg-primaryhover text-onprimary text-xs font-semibold transition-colors flex items-center gap-1.5 active:scale-95 shadow-xs"
             >
-              {savingLastfm ? '...' : 'Guardar'}
+              <span>Abrir</span>
+              <IconArrowRight className="w-3.5 h-3.5" />
             </button>
-          )}
+          </div>
         </div>
 
         {syncing && syncJob && (
           <div className="p-2.5 rounded-xl bg-inputbg/70 border border-borderc space-y-1.5">
-            <p className="text-[11px] text-main font-medium">
-              {syncJob.message || 'Analizando historial de Last.fm en segundo plano...'}
+            <p className="text-[11px] text-main font-medium truncate">
+              {syncJob.message || 'Sincronizando historial...'}
             </p>
             {syncJob.tracklists_total > 0 && (
               <div className="h-1.5 w-full rounded-full bg-card overflow-hidden">
@@ -977,9 +810,7 @@ export default function Profile() {
                   style={{
                     width: `${Math.min(
                       100,
-                      Math.round(
-                        (syncJob.tracklists_checked / syncJob.tracklists_total) * 100
-                      )
+                      Math.round((syncJob.tracklists_checked / syncJob.tracklists_total) * 100)
                     )}%`,
                   }}
                 />
@@ -991,7 +822,7 @@ export default function Profile() {
         {syncMessage && (
           <p
             className={`text-xs ${
-              syncMessage.type === 'success' ? 'text-primary font-medium' : 'text-red-400'
+              syncMessage.type === 'success' ? 'text-primarytext font-medium' : 'text-statuserror'
             }`}
           >
             {syncMessage.text}

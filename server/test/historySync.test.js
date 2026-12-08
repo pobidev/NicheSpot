@@ -1,0 +1,333 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import http from 'node:http';
+import express from 'express';
+
+const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'nichospot-history-test-'));
+process.env.DB_PATH = path.join(tmpDir, 'test.db');
+
+const { default: db } = await import('../src/db.js');
+const { ingestListeningHistory, ingestSingleScrobble } = await import('../src/historySync.js');
+const { createScrobbleRouter } = await import('../src/routes/scrobble.js');
+
+test.after(() => {
+  db.close();
+  fs.rmSync(tmpDir, { recursive: true, force: true });
+});
+
+function createUser(username, token = null) {
+  const info = db
+    .prepare('INSERT INTO users (username, display_name, password_hash, scrobble_token) VALUES (?, ?, ?, ?)')
+    .run(username, username, 'hash', token);
+  return Number(info.lastInsertRowid);
+}
+
+function createMockFetch() {
+  return async (url) => {
+    const u = String(url);
+    // Album search on iTunes
+    if (u.includes('itunes.apple.com/search') && u.includes('entity=album')) {
+      if (u.toLowerCase().includes('discovery')) {
+        return {
+          ok: true,
+          json: async () => ({
+            results: [
+              {
+                collectionId: 9001,
+                artistName: 'Daft Punk',
+                collectionName: 'Discovery',
+                artworkUrl100: 'https://is1-ssl.mzstatic.com/image/thumb/100x100bb.jpg',
+                releaseDate: '2001-03-12T08:00:00Z',
+              },
+            ],
+          }),
+        };
+      }
+      if (u.toLowerCase().includes('in%20rainbows') || u.toLowerCase().includes('in+rainbows')) {
+        return {
+          ok: true,
+          json: async () => ({
+            results: [
+              {
+                collectionId: 9002,
+                artistName: 'Radiohead',
+                collectionName: 'In Rainbows',
+                artworkUrl100: 'https://is1-ssl.mzstatic.com/image/thumb/rainbows/100x100bb.jpg',
+                releaseDate: '2007-10-10T08:00:00Z',
+              },
+            ],
+          }),
+        };
+      }
+    }
+
+    // Album lookup tracks on iTunes
+    if (u.includes('itunes.apple.com/lookup') && u.includes('id=9001')) {
+      return {
+        ok: true,
+        json: async () => ({
+          results: [
+            { wrapperType: 'collection', collectionId: 9001 },
+            { wrapperType: 'track', trackName: 'One More Time', trackNumber: 1 },
+            { wrapperType: 'track', trackName: 'Aerodynamic', trackNumber: 2 },
+          ],
+        }),
+      };
+    }
+
+    if (u.includes('itunes.apple.com/lookup') && u.includes('id=9002')) {
+      return {
+        ok: true,
+        json: async () => ({
+          results: [
+            { wrapperType: 'collection', collectionId: 9002 },
+            { wrapperType: 'track', trackName: '15 Step', trackNumber: 1 },
+            { wrapperType: 'track', trackName: 'Nude', trackNumber: 2 },
+          ],
+        }),
+      };
+    }
+
+    // Song search on iTunes (missing album resolution)
+    if (u.includes('itunes.apple.com/search') && u.includes('entity=song')) {
+      if (u.toLowerCase().includes('nude')) {
+        return {
+          ok: true,
+          json: async () => ({
+            results: [
+              {
+                artistName: 'Radiohead',
+                trackName: 'Nude',
+                collectionName: 'In Rainbows',
+                artworkUrl100: 'https://is1-ssl.mzstatic.com/image/thumb/rainbows/100x100bb.jpg',
+                releaseDate: '2007-10-10T08:00:00Z',
+              },
+            ],
+          }),
+        };
+      }
+    }
+
+    return { ok: true, json: async () => ({ results: [], data: [] }) };
+  };
+}
+
+test('deduplicates editions canonically, preserves manual rating/note and favorite album_id', async () => {
+  const userId = createUser('pablo');
+  const mockFetch = createMockFetch();
+
+  // Existing manually-added album without cover, with manual rating + note + favorite
+  const albInfo = db
+    .prepare("INSERT INTO albums (external_id, source, title, artist) VALUES ('mb-1', 'musicbrainz', 'Discovery', 'Daft Punk')")
+    .run();
+  const originalAlbumId = Number(albInfo.lastInsertRowid);
+
+  db.prepare(
+    "INSERT INTO user_albums (user_id, album_id, status, rating, note) VALUES (?, ?, 'listened', 9, 'Clásico')"
+  ).run(userId, originalAlbumId);
+  db.prepare('UPDATE users SET favorite_albums = ? WHERE id = ?').run(JSON.stringify([originalAlbumId]), userId);
+
+  // Import from Spotify with edition suffix "(Remastered)" and only 1 of 2 tracks
+  await ingestListeningHistory({
+    userId,
+    source: 'spotify',
+    mode: 'snapshot',
+    tracks: [
+      {
+        artist: 'Daft Punk',
+        album: 'Discovery (Remastered)',
+        track: 'One More Time',
+        count: 5,
+        last_played_uts: 1700000000,
+      },
+    ],
+    fetchImpl: mockFetch,
+    database: db,
+  });
+
+  // Must NOT create a duplicate user_album or downgrade manual listened album
+  const userAlbums = db.prepare('SELECT * FROM user_albums WHERE user_id = ?').all(userId);
+  assert.equal(userAlbums.length, 1);
+  assert.equal(userAlbums[0].album_id, originalAlbumId);
+  assert.equal(userAlbums[0].status, 'listened');
+  assert.equal(userAlbums[0].rating, 9);
+  assert.equal(userAlbums[0].note, 'Clásico');
+
+  // Cover should have been backfilled from iTunes metadata
+  const alb = db.prepare('SELECT cover_url, year FROM albums WHERE id = ?').get(originalAlbumId);
+  assert.ok(alb.cover_url.includes('600x600bb'));
+  assert.equal(alb.year, '2001');
+});
+
+test('re-importing snapshot is idempotent and cross-platform completion promotes partial to listened', async () => {
+  const userId = createUser('ana');
+  const mockFetch = createMockFetch();
+
+  // First import (Spotify): 1 of 2 tracks of In Rainbows -> partially_listened
+  const first = await ingestListeningHistory({
+    userId,
+    source: 'spotify',
+    mode: 'snapshot',
+    tracks: [
+      { artist: 'Radiohead', album: 'In Rainbows (Deluxe)', track: '15 Step', count: 3, last_played_uts: 1700000100 },
+    ],
+    fetchImpl: mockFetch,
+    database: db,
+  });
+  assert.equal(first.imported, 1);
+  assert.equal(first.partially_listened, 1);
+
+  // Re-import exact same snapshot -> 0 new albums, play_count stays 3 (not 6)
+  const repeat = await ingestListeningHistory({
+    userId,
+    source: 'spotify',
+    mode: 'snapshot',
+    tracks: [
+      { artist: 'Radiohead', album: 'In Rainbows (Deluxe)', track: '15 Step', count: 3, last_played_uts: 1700000100 },
+    ],
+    fetchImpl: mockFetch,
+    database: db,
+  });
+  assert.equal(repeat.imported, 0);
+  const trackRow = db
+    .prepare("SELECT play_count FROM user_lastfm_tracks WHERE user_id = ? AND track_norm = '15 step'")
+    .get(userId);
+  assert.equal(trackRow.play_count, 3);
+
+  // Second platform (YT Music, missing album) plays the 2nd track "Nude" -> resolves album and promotes to listened without duplicating
+  await ingestListeningHistory({
+    userId,
+    source: 'ytmusic',
+    mode: 'snapshot',
+    tracks: [{ artist: 'Radiohead', album: '', track: 'Nude', count: 2, last_played_uts: 1700000200 }],
+    fetchImpl: mockFetch,
+    database: db,
+  });
+
+  const userAlbums = db.prepare('SELECT * FROM user_albums WHERE user_id = ?').all(userId);
+  assert.equal(userAlbums.length, 1);
+  assert.equal(userAlbums[0].status, 'listened');
+});
+
+test('scrobble ListenBrainz-compatible endpoints validate token, filter <30s, and avoid duplicate counts', async () => {
+  const token = 'test-pano-token-123';
+  const userId = createUser('luis', token);
+  const mockFetch = createMockFetch();
+
+  const app = express();
+  app.use(express.json());
+  app.use('/api/scrobble', createScrobbleRouter({ database: db, fetchImpl: mockFetch }));
+
+  const server = http.createServer(app);
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address();
+  const baseUrl = `http://127.0.0.1:${port}/api/scrobble`;
+
+  try {
+    // 1. Validate invalid token
+    const badRes = await fetch(`${baseUrl}/1/validate-token`, {
+      headers: { Authorization: 'Token wrong' },
+    });
+    assert.equal(badRes.status, 401);
+
+    // 2. Validate valid token
+    const okRes = await fetch(`${baseUrl}/1/validate-token`, {
+      headers: { Authorization: `Token ${token}` },
+    });
+    assert.equal(okRes.status, 200);
+    const okJson = await okRes.json();
+    assert.equal(okJson.valid, true);
+    assert.equal(okJson.user_name, 'luis');
+
+    // 3. playing_now is accepted as no-op
+    const npRes = await fetch(`${baseUrl}/1/submit-listens`, {
+      method: 'POST',
+      headers: { Authorization: `Token ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        listen_type: 'playing_now',
+        payload: [{ track_metadata: { artist_name: 'Daft Punk', track_name: 'One More Time' } }],
+      }),
+    });
+    assert.equal(npRes.status, 200);
+
+    // 4. Short track (<30s) is skipped
+    const shortRes = await fetch(`${baseUrl}/1/submit-listens`, {
+      method: 'POST',
+      headers: { Authorization: `Token ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        listen_type: 'single',
+        payload: [
+          {
+            listened_at: 1700000500,
+            track_metadata: {
+              artist_name: 'Daft Punk',
+              release_name: 'Discovery',
+              track_name: 'Aerodynamic',
+              additional_info: { duration_ms: 15000 },
+            },
+          },
+        ],
+      }),
+    });
+    const shortJson = await shortRes.json();
+    assert.equal(shortJson.accepted, 0);
+
+    // 5. Real scrobble saved & duplicate retry with same timestamp doesn't double count
+    const payload = {
+      listen_type: 'single',
+      payload: [
+        {
+          listened_at: 1700000600,
+          track_metadata: {
+            artist_name: 'Daft Punk',
+            release_name: 'Discovery',
+            track_name: 'One More Time',
+            additional_info: { duration_ms: 210000 },
+          },
+        },
+      ],
+    };
+
+    const s1 = await fetch(`${baseUrl}/1/submit-listens`, {
+      method: 'POST',
+      headers: { Authorization: `Token ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    assert.equal(s1.status, 200);
+
+    const s2 = await fetch(`${baseUrl}/1/submit-listens`, {
+      method: 'POST',
+      headers: { Authorization: `Token ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    assert.equal(s2.status, 200);
+
+    const userRow = db.prepare('SELECT last_scrobble_track FROM users WHERE id = ?').get(userId);
+    assert.equal(userRow.last_scrobble_track, 'Daft Punk — One More Time');
+
+    const trackRow = db
+      .prepare("SELECT play_count FROM user_lastfm_tracks WHERE user_id = ? AND track_norm = 'one more time'")
+      .get(userId);
+    assert.equal(trackRow.play_count, 1);
+
+    // Ensure ingestSingleScrobble helper works directly too
+    const direct = await ingestSingleScrobble({
+      userId,
+      artist: 'Daft Punk',
+      album: 'Discovery',
+      track: 'Aerodynamic',
+      uts: 1700000700,
+      fetchImpl: mockFetch,
+      database: db,
+    });
+    assert.equal(direct.ok, true);
+    const ua = db.prepare('SELECT status FROM user_albums WHERE user_id = ?').all(userId);
+    assert.equal(ua.length, 1);
+    assert.equal(ua[0].status, 'listened');
+  } finally {
+    server.close();
+  }
+});

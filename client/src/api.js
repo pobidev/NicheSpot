@@ -158,7 +158,13 @@ export const getFavoriteTracks = (opts) => cachedGet('/api/profile/favorite-trac
 export const updateFavoriteTracks = (tracks) =>
   api('/api/profile/favorite-tracks', { method: 'PUT', body: JSON.stringify({ tracks }) });
 export const syncLastfm = () => api('/api/profile/sync-lastfm', { method: 'POST' });
-export const getLastfmSyncStatus = () => api('/api/profile/sync-lastfm/status');
+export const getLastfmSyncStatus = () => api('/api/profile/sync-status');
+export const getSyncStatus = () => api('/api/profile/sync-status');
+export const importHistory = (data) =>
+  api('/api/profile/import-history', { method: 'POST', body: JSON.stringify(data) });
+export const getScrobbleToken = () => api('/api/profile/scrobble-token');
+export const regenerateScrobbleToken = () =>
+  api('/api/profile/scrobble-token/regenerate', { method: 'POST' });
 
 export const getVapidPublicKey = () => api('/api/push/vapid-public-key');
 export const subscribePush = (subscription) =>
