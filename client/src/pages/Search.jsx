@@ -11,6 +11,8 @@ import {
   IconCheck,
   IconArrowLeft,
   IconArrowRight,
+  IconRefresh,
+  IconSpinner,
 } from '../components/Icons';
 
 const SEARCH_LIMIT = 18;
@@ -37,6 +39,13 @@ export default function Search() {
   const cachedFeed = api.peekCache('/api/albums/feed');
   const [feed, setFeed] = useState(() => (Array.isArray(cachedFeed) ? cachedFeed : []));
   const [feedLoading, setFeedLoading] = useState(() => cachedFeed === undefined);
+  const cachedDiscover = api.peekCache('/api/albums/discover');
+  const [discover, setDiscover] = useState(() =>
+    Array.isArray(cachedDiscover?.results) ? cachedDiscover.results : []
+  );
+  const [discoverBasedOn, setDiscoverBasedOn] = useState(() => cachedDiscover?.based_on_count ?? null);
+  const [discoverLoading, setDiscoverLoading] = useState(() => cachedDiscover === undefined);
+  const [discoverRefreshing, setDiscoverRefreshing] = useState(false);
   const [userAlbums, setUserAlbums] = useState(() => {
     const cached = api.peekCache('/api/albums/user-albums');
     return Array.isArray(cached) ? cached : [];
@@ -85,6 +94,33 @@ export default function Search() {
       active = false;
     };
   }, [query]);
+
+  const loadDiscover = useCallback((refresh = false) => {
+    if (refresh) {
+      setDiscoverRefreshing(true);
+    } else if (api.peekCache('/api/albums/discover') === undefined) {
+      setDiscoverLoading(true);
+    }
+
+    api
+      .getDiscoverAlbums({ refresh })
+      .then((data) => {
+        setDiscover(Array.isArray(data?.results) ? data.results : []);
+        setDiscoverBasedOn(data?.based_on_count ?? 0);
+      })
+      .catch(() => {
+        if (!refresh) setDiscover([]);
+      })
+      .finally(() => {
+        setDiscoverLoading(false);
+        setDiscoverRefreshing(false);
+      });
+  }, []);
+
+  useEffect(() => {
+    if (query.trim()) return;
+    loadDiscover(false);
+  }, [query, loadDiscover]);
 
   // Mapa rápido para detectar si un álbum del buscador o feed ya está en la biblioteca del usuario
   const userAlbumLookup = useMemo(() => {
@@ -178,7 +214,7 @@ export default function Search() {
         setTotalResults(0);
         setSearchError(null);
       }
-    }, 450);
+    }, 320);
 
     return () => clearTimeout(timer);
   }, [query, searchType, executeSearch]);
@@ -455,10 +491,99 @@ export default function Search() {
               )
             )
           ) : (
-            <div className="space-y-3">
-              <h3 className="text-xs font-bold text-main uppercase tracking-wider px-0.5">
-                Actividad reciente de amigos
-              </h3>
+            <div className="space-y-5">
+              {/* Recomendados para ti */}
+              <div className="space-y-2.5">
+                <div className="flex items-center justify-between gap-2 px-0.5">
+                  <div>
+                    <h3 className="text-xs font-bold text-main uppercase tracking-wider">
+                      Recomendados para ti
+                    </h3>
+                    {discoverBasedOn > 0 && (
+                      <p className="text-[11px] text-muted">
+                        Basado en {discoverBasedOn}{' '}
+                        {discoverBasedOn === 1 ? 'álbum escuchado' : 'álbumes escuchados'}
+                      </p>
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => loadDiscover(true)}
+                    disabled={discoverLoading || discoverRefreshing}
+                    className="px-2.5 py-1 rounded-lg bg-card hover:bg-cardhover border border-borderc text-[11px] font-semibold text-main flex items-center gap-1 disabled:opacity-50 active:scale-95 transition-all"
+                  >
+                    {discoverRefreshing ? (
+                      <IconSpinner className="w-3 h-3" />
+                    ) : (
+                      <IconRefresh className="w-3 h-3" />
+                    )}
+                    <span>Actualizar</span>
+                  </button>
+                </div>
+
+                {discoverLoading ? (
+                  <div className="flex gap-2.5 overflow-x-auto pb-1">
+                    {SKELETON_FEED.map((i) => (
+                      <div
+                        key={i}
+                        className="w-36 flex-shrink-0 bg-card border border-borderc/60 rounded-xl overflow-hidden shadow-sm"
+                      >
+                        <div className="relative aspect-square w-full bg-inputbg overflow-hidden cover-shimmer" />
+                        <div className="p-2.5 space-y-1.5">
+                          <div className="h-3 w-4/5 rounded bg-inputbg" />
+                          <div className="h-2.5 w-1/2 rounded bg-inputbg" />
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                ) : discover.length > 0 ? (
+                  <div className="flex gap-2.5 overflow-x-auto pb-1 snap-x">
+                    {discover.map((item, i) => (
+                      <button
+                        key={`${item.external_id || item.title}-${i}`}
+                        type="button"
+                        onClick={() => setSelectedAlbum(item)}
+                        className="group w-36 flex-shrink-0 snap-start text-left bg-card hover:bg-cardhover border border-borderc hover:border-primary/70 rounded-xl overflow-hidden shadow-sm transition-all active:scale-[0.98]"
+                      >
+                        <div className="relative aspect-square w-full bg-inputbg overflow-hidden">
+                          <AlbumCover
+                            src={item.cover_url}
+                            alt={item.title}
+                            className="w-full h-full"
+                            imgClassName="group-hover:scale-105"
+                          />
+                          {item.year && (
+                            <span className="absolute bottom-1.5 right-1.5 px-1.5 py-0.5 rounded-md bg-black/75 text-white text-[10px] font-bold">
+                              {item.year}
+                            </span>
+                          )}
+                        </div>
+                        <div className="p-2.5 space-y-1">
+                          <p className="text-xs font-semibold text-main truncate group-hover:text-primarytext transition-colors">
+                            {item.title}
+                          </p>
+                          <p className="text-[11px] text-muted truncate">{item.artist}</p>
+                          {item.reason && (
+                            <p className="text-[10px] font-medium text-primarytext bg-primarysubtle/70 border border-primary/20 rounded-md px-1.5 py-0.5 truncate">
+                              {item.reason}
+                            </p>
+                          )}
+                        </div>
+                      </button>
+                    ))}
+                  </div>
+                ) : (
+                  <div className="p-3.5 rounded-xl bg-card border border-borderc text-xs text-muted text-center">
+                    Escucha y valora algunos álbumes para recibir recomendaciones personalizadas.
+                  </div>
+                )}
+              </div>
+
+              {/* Actividad reciente de amigos */}
+              <div className="space-y-3">
+                <h3 className="text-xs font-bold text-main uppercase tracking-wider px-0.5">
+                  Actividad reciente de amigos
+                </h3>
               {feedLoading ? (
                 <div className="space-y-2" role="status" aria-label="Cargando actividad reciente">
                   {SKELETON_FEED.map((i) => (
@@ -539,6 +664,7 @@ export default function Search() {
                   <p className="text-sm font-semibold text-main">Sin actividad reciente</p>
                 </div>
               )}
+              </div>
             </div>
           )}
         </>

@@ -535,6 +535,11 @@ button:focus-visible, a:focus-visible {
   animation-delay: calc(var(--stagger-i, 0) * 25ms);
 }
 
+.cover-shimmer {
+  position: relative;
+  overflow: hidden;
+}
+
 .cover-shimmer::after {
   content: '';
   position: absolute;

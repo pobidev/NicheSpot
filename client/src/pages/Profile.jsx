@@ -22,14 +22,12 @@ import {
   IconSearch,
   IconClose,
   IconMusic,
-  IconPlus,
   IconHeart,
   IconBell,
 } from '../components/Icons';
 
 const PAGE_SIZE = 24;
 const MAX_FAVORITE_ALBUMS = 10;
-const MAX_FAVORITE_TRACKS = 10;
 
 function compressAvatarFile(file) {
   return new Promise((resolve, reject) => {
@@ -57,10 +55,6 @@ function compressAvatarFile(file) {
     reader.onerror = () => reject(new Error('No se pudo leer el archivo'));
     reader.readAsDataURL(file);
   });
-}
-
-function trackKey(title, artist) {
-  return `${String(title || '').trim().toLowerCase()}:::${String(artist || '').trim().toLowerCase()}`;
 }
 
 export default function Profile() {
@@ -113,19 +107,6 @@ export default function Profile() {
   const [favSearchQuery, setFavSearchQuery] = useState('');
   const [draftFavIds, setDraftFavIds] = useState([]);
   const [savingFavorites, setSavingFavorites] = useState(false);
-
-  // Top 10 canciones favoritas
-  const [favoriteTracks, setFavoriteTracks] = useState(() =>
-    Array.isArray(cachedProfile?.favorite_tracks)
-      ? cachedProfile.favorite_tracks.slice(0, MAX_FAVORITE_TRACKS)
-      : []
-  );
-  const [trackModalOpen, setTrackModalOpen] = useState(false);
-  const [trackSearchQuery, setTrackSearchQuery] = useState('');
-  const [draftTracks, setDraftTracks] = useState([]);
-  const [customTrackTitle, setCustomTrackTitle] = useState('');
-  const [customTrackArtist, setCustomTrackArtist] = useState('');
-  const [savingTracks, setSavingTracks] = useState(false);
 
   // Modales
   const [themeModalOpen, setThemeModalOpen] = useState(false);
@@ -212,11 +193,6 @@ export default function Profile() {
               .slice(0, MAX_FAVORITE_ALBUMS)
           : [];
         setFavoriteIds(initialFavIds);
-        setFavoriteTracks(
-          Array.isArray(p.favorite_tracks)
-            ? p.favorite_tracks.slice(0, MAX_FAVORITE_TRACKS)
-            : []
-        );
       }
       if (!silent) setLoading(false);
     });
@@ -267,18 +243,17 @@ export default function Profile() {
 
   // Cerrar modales con Escape
   useEffect(() => {
-    if (!themeModalOpen && !favModalOpen && !trackModalOpen && !avatarModalOpen) return;
+    if (!themeModalOpen && !favModalOpen && !avatarModalOpen) return;
     const onKeyDown = (e) => {
       if (e.key === 'Escape') {
         setThemeModalOpen(false);
         setFavModalOpen(false);
-        setTrackModalOpen(false);
         setAvatarModalOpen(false);
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [themeModalOpen, favModalOpen, trackModalOpen, avatarModalOpen]);
+  }, [themeModalOpen, favModalOpen, avatarModalOpen]);
 
   const listened = useMemo(() => albums.filter((a) => a.status === 'listened'), [albums]);
   const partiallyListened = useMemo(
@@ -287,47 +262,11 @@ export default function Profile() {
   );
   const toListen = useMemo(() => albums.filter((a) => a.status === 'to_listen'), [albums]);
 
-  // Candidatos de canciones desde los álbumes escuchados/parciales del usuario
-  const candidateTracks = useMemo(() => {
-    const map = new Map();
-    const sources = [...listened, ...partiallyListened];
-    for (const alb of sources) {
-      if (!Array.isArray(alb.tracks)) continue;
-      for (const t of alb.tracks) {
-        if (alb.status === 'partially_listened' && !t.listened) continue;
-        const title = (typeof t === 'string' ? t : t?.track_title || t?.title || '').trim();
-        const artist = (alb.artist || '').trim();
-        if (!title || !artist) continue;
-        const key = trackKey(title, artist);
-        if (!map.has(key)) {
-          map.set(key, {
-            track_title: title,
-            artist_name: artist,
-            album_title: alb.title || null,
-            cover_url: alb.cover_url || null,
-          });
-        }
-      }
-    }
-    return Array.from(map.values());
-  }, [listened, partiallyListened]);
-
-  const filteredCandidateTracks = useMemo(() => {
-    const q = trackSearchQuery.trim().toLowerCase();
-    if (!q) return candidateTracks;
-    return candidateTracks.filter(
-      (t) =>
-        t.track_title.toLowerCase().includes(q) ||
-        t.artist_name.toLowerCase().includes(q) ||
-        (t.album_title && t.album_title.toLowerCase().includes(q))
-    );
-  }, [candidateTracks, trackSearchQuery]);
-
-  // Estadísticas limpias: Colección total, Artistas únicos, Nota media, Top 5 Artistas y Distribución 1-10
+  // Estadísticas limpias: Colección total, Artistas únicos, Nota media y Distribución 1-10
   const stats = useMemo(() => {
     let ratingSum = 0;
     let ratedCount = 0;
-    const artistMap = new Map();
+    const artistSet = new Set();
     const scoreBuckets = Array.from({ length: 10 }, (_, idx) => ({
       score: idx + 1,
       count: 0,
@@ -344,49 +283,17 @@ export default function Profile() {
       }
 
       if (a.artist) {
-        const norm = a.artist.trim().toLowerCase();
-        if (!artistMap.has(norm)) {
-          artistMap.set(norm, {
-            name: a.artist.trim(),
-            count: 0,
-            heardCount: 0,
-            ratingSum: 0,
-            ratedCount: 0,
-          });
-        }
-        const entry = artistMap.get(norm);
-        entry.count += 1;
-        if (a.status === 'listened' || a.status === 'partially_listened') {
-          entry.heardCount += 1;
-        }
-        if (hasRating) {
-          entry.ratingSum += Number(a.rating);
-          entry.ratedCount += 1;
-        }
+        artistSet.add(a.artist.trim().toLowerCase());
       }
     }
-
-    const topArtists = Array.from(artistMap.values())
-      .sort((a, b) => {
-        if (b.count !== a.count) return b.count - a.count;
-        if (b.heardCount !== a.heardCount) return b.heardCount - a.heardCount;
-        return a.name.localeCompare(b.name, undefined, { sensitivity: 'base' });
-      })
-      .slice(0, 5)
-      .map((item) => ({
-        ...item,
-        avgRating:
-          item.ratedCount > 0 ? (item.ratingSum / item.ratedCount).toFixed(1) : null,
-      }));
 
     const maxBucketCount = Math.max(1, ...scoreBuckets.map((b) => b.count));
 
     return {
       totalCollection: albums.length,
-      uniqueArtists: artistMap.size,
+      uniqueArtists: artistSet.size,
       avgRating: ratedCount > 0 ? (ratingSum / ratedCount).toFixed(1) : '—',
       ratedCount,
-      topArtists,
       scoreBuckets,
       maxBucketCount,
     };
@@ -543,80 +450,6 @@ export default function Profile() {
       console.error('Error guardando favoritos:', err);
     } finally {
       setSavingFavorites(false);
-    }
-  };
-
-  // Handlers de Canciones Favoritas (hasta 10)
-  const openTrackModal = () => {
-    setDraftTracks(
-      favoriteTracks.slice(0, MAX_FAVORITE_TRACKS).map((t) => ({
-        track_title: t.track_title,
-        artist_name: t.artist_name,
-        album_title: t.album_title || null,
-        cover_url: t.cover_url || null,
-      }))
-    );
-    setTrackSearchQuery('');
-    setCustomTrackTitle('');
-    setCustomTrackArtist('');
-    setTrackModalOpen(true);
-  };
-
-  const toggleDraftTrack = (candidate) => {
-    const key = trackKey(candidate.track_title, candidate.artist_name);
-    setDraftTracks((prev) => {
-      const exists = prev.some(
-        (item) => trackKey(item.track_title, item.artist_name) === key
-      );
-      if (exists) {
-        return prev.filter(
-          (item) => trackKey(item.track_title, item.artist_name) !== key
-        );
-      }
-      if (prev.length >= MAX_FAVORITE_TRACKS) return prev;
-      return [...prev, candidate];
-    });
-  };
-
-  const handleAddCustomTrack = (e) => {
-    e?.preventDefault();
-    const title = customTrackTitle.trim();
-    const artist = customTrackArtist.trim();
-    if (!title || !artist) return;
-    if (draftTracks.length >= MAX_FAVORITE_TRACKS) return;
-
-    const key = trackKey(title, artist);
-    if (draftTracks.some((item) => trackKey(item.track_title, item.artist_name) === key)) {
-      return;
-    }
-
-    setDraftTracks((prev) => [
-      ...prev,
-      {
-        track_title: title,
-        artist_name: artist,
-        album_title: null,
-        cover_url: null,
-      },
-    ]);
-    setCustomTrackTitle('');
-    setCustomTrackArtist('');
-  };
-
-  const handleSaveFavoriteTracks = async () => {
-    setSavingTracks(true);
-    try {
-      const res = await api.updateFavoriteTracks(draftTracks.slice(0, MAX_FAVORITE_TRACKS));
-      const saved = Array.isArray(res?.favorite_tracks)
-        ? res.favorite_tracks.slice(0, MAX_FAVORITE_TRACKS)
-        : [];
-      setFavoriteTracks(saved);
-      setProfile((prev) => (prev ? { ...prev, favorite_tracks: saved } : prev));
-      setTrackModalOpen(false);
-    } catch (err) {
-      console.error('Error guardando canciones favoritas:', err);
-    } finally {
-      setSavingTracks(false);
     }
   };
 
@@ -984,118 +817,11 @@ export default function Profile() {
         )}
       </div>
 
-      {/* 5. Top 10 Canciones Favoritas */}
-      <div className="bg-card border border-borderc rounded-2xl p-4 space-y-3 shadow-xs">
-        <div className="flex items-center justify-between gap-2">
-          <h3 className="text-xs font-bold text-main uppercase tracking-wider flex items-center gap-1.5">
-            <IconMusic className="w-3.5 h-3.5 text-primarytext" />
-            <span>Canciones Favoritas</span>
-            <span className="text-[11px] font-medium text-muted normal-case">
-              {favoriteTracks.length}/{MAX_FAVORITE_TRACKS}
-            </span>
-          </h3>
-          <button
-            type="button"
-            onClick={openTrackModal}
-            className="px-3 py-1.5 rounded-xl bg-primarysubtle border border-primary/50 text-primarytext text-xs font-semibold hover:bg-primary hover:text-onprimary transition-colors"
-          >
-            Elegir
-          </button>
-        </div>
-
-        {favoriteTracks.length > 0 ? (
-          <div className="space-y-1.5">
-            {favoriteTracks.map((trk, idx) => (
-              <div
-                key={trk.id || `${trk.track_title}-${idx}`}
-                className="flex items-center gap-2.5 px-3 py-2 rounded-xl bg-inputbg/70 border border-borderc"
-              >
-                <span className="w-5 h-5 rounded-md bg-primarysubtle text-primary text-[11px] font-extrabold flex items-center justify-center flex-shrink-0">
-                  {idx + 1}
-                </span>
-                <div className="min-w-0 flex-1">
-                  <p className="text-xs font-semibold text-main truncate">{trk.track_title}</p>
-                  <p className="text-[11px] text-muted truncate">
-                    {trk.artist_name}
-                    {trk.album_title ? ` · ${trk.album_title}` : ''}
-                  </p>
-                </div>
-              </div>
-            ))}
-          </div>
-        ) : (
-          <p className="text-xs text-muted bg-inputbg/60 border border-borderc/60 rounded-xl p-3 text-center">
-            Sin canciones favoritas
-          </p>
-        )}
-      </div>
-
-      {/* 6. Estadísticas detalladas: Top Artistas + Gráfico de Notas */}
+      {/* 5. Estadísticas detalladas: Gráfico de Notas */}
       {stats.totalCollection > 0 && (
         <div className="bg-card border border-borderc rounded-2xl p-4 space-y-4 shadow-xs">
-          {stats.topArtists.length > 0 && (
-            <div className="space-y-2.5">
-              <div className="flex items-center justify-between">
-                <p className="text-[11px] font-bold text-main uppercase tracking-wider">
-                  Top artistas en tu colección
-                </p>
-                <span className="text-[11px] text-muted">Top {stats.topArtists.length}</span>
-              </div>
-
-              <div className="space-y-2">
-                {stats.topArtists.map((artist, idx) => {
-                  const maxArtistCount = stats.topArtists[0]?.count || 1;
-                  const pct = Math.max(12, Math.round((artist.count / maxArtistCount) * 100));
-
-                  return (
-                    <div
-                      key={artist.name}
-                      className="p-2.5 rounded-xl bg-inputbg/70 border border-borderc space-y-1.5"
-                    >
-                      <div className="flex items-center justify-between gap-2 text-xs">
-                        <div className="flex items-center gap-2 min-w-0">
-                          <span
-                            className={`px-1.5 py-0.5 rounded-md text-[10px] font-extrabold flex-shrink-0 ${
-                              idx === 0
-                                ? 'bg-primary text-white'
-                                : 'bg-primarysubtle text-primary'
-                            }`}
-                          >
-                            #{idx + 1}
-                          </span>
-                          <span className="font-semibold text-main truncate">
-                            {artist.name}
-                          </span>
-                        </div>
-
-                        <div className="flex items-center gap-2 flex-shrink-0">
-                          {artist.avgRating && (
-                            <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md bg-card border border-borderc text-[10px] font-bold text-primary">
-                              <IconStar className="w-2.5 h-2.5 fill-current" />
-                              <span>{artist.avgRating}</span>
-                            </span>
-                          )}
-                          <span className="text-[11px] font-bold text-muted">
-                            {artist.count} {artist.count === 1 ? 'disco' : 'discos'}
-                          </span>
-                        </div>
-                      </div>
-
-                      <div className="h-1.5 w-full rounded-full bg-card overflow-hidden">
-                        <div
-                          className="h-full rounded-full bg-primary transition-all duration-500"
-                          style={{ width: `${pct}%` }}
-                        />
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
-          )}
-
           {/* Gráfico visual para medias y distribución de notas (1 a 10) */}
-          <div className="space-y-2.5 pt-1 border-t border-borderc">
+          <div className="space-y-2.5">
             <div className="flex items-center justify-between gap-2">
               <div>
                 <p className="text-[11px] font-bold text-main uppercase tracking-wider">
@@ -1704,160 +1430,6 @@ export default function Profile() {
                 >
                   {savingFavorites ? <IconSpinner className="w-3.5 h-3.5" /> : null}
                   <span>Guardar ({draftFavIds.length})</span>
-                </button>
-              </div>
-            </div>
-          </div>,
-          document.body
-        )}
-
-      {/* MODAL: Seleccionar hasta 10 canciones favoritas */}
-      {trackModalOpen &&
-        createPortal(
-          <div
-            onClick={(e) => e.target === e.currentTarget && setTrackModalOpen(false)}
-            className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm"
-          >
-            <div className="relative bg-card border border-borderc rounded-2xl w-full max-w-md max-h-[88dvh] flex flex-col p-5 space-y-3 shadow-2xl">
-              <div className="flex items-center justify-between">
-                <div>
-                  <h3 className="text-sm font-bold text-main">Top 10 Canciones Favoritas</h3>
-                  <p className="text-[11px] text-muted">
-                    Elige de tus álbumes o añade una canción ({draftTracks.length}/
-                    {MAX_FAVORITE_TRACKS})
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setTrackModalOpen(false)}
-                  className="w-7 h-7 rounded-full bg-inputbg hover:bg-cardhover text-muted hover:text-main flex items-center justify-center"
-                >
-                  <IconClose className="w-4 h-4" />
-                </button>
-              </div>
-
-              {/* Añadir canción manual */}
-              <form
-                onSubmit={handleAddCustomTrack}
-                className="space-y-1.5 p-2.5 rounded-xl bg-inputbg/70 border border-borderc"
-              >
-                <p className="text-[10px] font-bold text-muted uppercase tracking-wider">
-                  Añadir canción manual
-                </p>
-                <div className="flex gap-1.5">
-                  <input
-                    type="text"
-                    value={customTrackTitle}
-                    onChange={(e) => setCustomTrackTitle(e.target.value)}
-                    placeholder="Canción"
-                    className="flex-1 min-w-0 bg-card border border-borderc rounded-lg px-2.5 py-1.5 text-xs text-main placeholder-muted focus:outline-none focus:border-primary"
-                  />
-                  <input
-                    type="text"
-                    value={customTrackArtist}
-                    onChange={(e) => setCustomTrackArtist(e.target.value)}
-                    placeholder="Artista"
-                    className="flex-1 min-w-0 bg-card border border-borderc rounded-lg px-2.5 py-1.5 text-xs text-main placeholder-muted focus:outline-none focus:border-primary"
-                  />
-                  <button
-                    type="submit"
-                    disabled={
-                      !customTrackTitle.trim() ||
-                      !customTrackArtist.trim() ||
-                      draftTracks.length >= MAX_FAVORITE_TRACKS
-                    }
-                    className="px-2.5 py-1.5 rounded-lg bg-primary hover:bg-primaryhover disabled:opacity-40 text-white text-xs font-bold flex items-center gap-1 flex-shrink-0"
-                  >
-                    <IconPlus className="w-3.5 h-3.5" />
-                    <span>Añadir</span>
-                  </button>
-                </div>
-              </form>
-
-              <div className="relative">
-                <input
-                  type="text"
-                  value={trackSearchQuery}
-                  onChange={(e) => setTrackSearchQuery(e.target.value)}
-                  placeholder="Buscar canción o artista en tus álbumes..."
-                  className="w-full bg-inputbg border border-borderc rounded-xl py-2 pl-8 pr-3 text-xs text-main placeholder-muted focus:outline-none focus:border-primary"
-                />
-                <IconSearch className="w-3.5 h-3.5 text-muted absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-              </div>
-
-              <div className="flex-1 overflow-y-auto space-y-1.5 pr-1">
-                {filteredCandidateTracks.length > 0 ? (
-                  filteredCandidateTracks.map((cand, idx) => {
-                    const key = trackKey(cand.track_title, cand.artist_name);
-                    const selectedIdx = draftTracks.findIndex(
-                      (item) => trackKey(item.track_title, item.artist_name) === key
-                    );
-                    const isSelected = selectedIdx !== -1;
-                    const atLimit = !isSelected && draftTracks.length >= MAX_FAVORITE_TRACKS;
-
-                    return (
-                      <button
-                        key={`${key}-${idx}`}
-                        type="button"
-                        disabled={atLimit}
-                        onClick={() => toggleDraftTrack(cand)}
-                        className={`w-full flex items-center justify-between gap-2.5 p-2 rounded-xl border text-left transition-colors ${
-                          isSelected
-                            ? 'bg-primarysubtle border-primary text-main'
-                            : atLimit
-                            ? 'bg-inputbg/40 border-borderc/50 opacity-50 cursor-not-allowed'
-                            : 'bg-inputbg/70 border-borderc hover:border-primary/50 text-main'
-                        }`}
-                      >
-                        <div className="min-w-0 flex-1">
-                          <p className="text-xs font-semibold truncate">{cand.track_title}</p>
-                          <p className="text-[11px] text-muted truncate">
-                            {cand.artist_name}
-                            {cand.album_title ? ` · ${cand.album_title}` : ''}
-                          </p>
-                        </div>
-                        {isSelected ? (
-                          <span className="w-6 h-6 rounded-full bg-primary text-white text-[11px] font-extrabold flex items-center justify-center flex-shrink-0">
-                            {selectedIdx + 1}
-                          </span>
-                        ) : (
-                          <span className="w-5 h-5 rounded-full border border-borderc flex-shrink-0" />
-                        )}
-                      </button>
-                    );
-                  })
-                ) : (
-                  <p className="text-center text-xs text-muted py-5">
-                    {candidateTracks.length === 0
-                      ? 'Abre tus álbumes escuchados o parciales para cargar pistas, o añade una canción arriba.'
-                      : 'No hay canciones que coincidan con tu búsqueda.'}
-                  </p>
-                )}
-              </div>
-
-              <div className="flex gap-2 pt-2 border-t border-borderc">
-                <button
-                  type="button"
-                  onClick={() => setDraftTracks([])}
-                  className="px-3 py-2 rounded-xl bg-inputbg hover:bg-cardhover border border-borderc text-xs text-muted font-semibold"
-                >
-                  Limpiar
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setTrackModalOpen(false)}
-                  className="flex-1 py-2 rounded-xl bg-inputbg hover:bg-cardhover border border-borderc text-xs text-muted font-semibold"
-                >
-                  Cancelar
-                </button>
-                <button
-                  type="button"
-                  disabled={savingTracks}
-                  onClick={handleSaveFavoriteTracks}
-                  className="flex-1 py-2 rounded-xl bg-primary hover:bg-primaryhover text-white text-xs font-bold flex items-center justify-center gap-1 disabled:opacity-50"
-                >
-                  {savingTracks ? <IconSpinner className="w-3.5 h-3.5" /> : null}
-                  <span>Guardar ({draftTracks.length})</span>
                 </button>
               </div>
             </div>

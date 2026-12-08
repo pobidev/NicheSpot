@@ -20,6 +20,7 @@ function invalidateForMutation(path) {
     invalidatePrefixes([
       '/api/albums/user-albums',
       '/api/albums/feed',
+      '/api/albums/discover',
       '/api/profile',
       '/api/friends/recommendations',
       '/api/friends/recommendation-notifications',
@@ -123,6 +124,8 @@ export const getAlbumTracklist = ({ artist, title, external_id, source, sync_las
   return api(`/api/albums/tracklist?${params.toString()}`);
 };
 export const getFeed = (opts) => cachedGet('/api/albums/feed', opts);
+export const getDiscoverAlbums = ({ refresh = false, ...opts } = {}) =>
+  refresh ? api('/api/albums/discover?refresh=1') : cachedGet('/api/albums/discover', opts);
 export const addAlbum = (data) => api('/api/albums', { method: 'POST', body: JSON.stringify(data) });
 
 export const addUserAlbum = (data) => api('/api/albums/user-albums', { method: 'POST', body: JSON.stringify(data) });

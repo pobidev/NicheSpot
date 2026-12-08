@@ -6,6 +6,18 @@ import db, {
 import { authenticateToken } from '../middleware/auth.js';
 import { normalizeMusicText, normalizeTrackTitle } from './profile.js';
 import { sendPushToUser, getUserDisplayName } from '../push.js';
+import {
+  createAlbumCollector,
+  normalizeSearchText,
+  rankSearchResults,
+  fetchWithTimeout,
+  findDeezerArtist,
+  fetchDeezerArtistAlbums,
+} from '../search.js';
+import {
+  getPersonalizedRecommendations,
+  invalidateDiscoverCache,
+} from '../recommendations.js';
 
 function sendRecommendationFeedbackPush({ recommenderId, listenerId, albumId, rating }) {
   const album = db.prepare('SELECT title, artist FROM albums WHERE id = ?').get(albumId);
@@ -348,47 +360,32 @@ async function getUserScrobbledTracksForAlbum(userId, lastfmUsername, artist, al
   return listenedSet;
 }
 
-// Helpers unificados de búsqueda y deduplicación
-function createAlbumCollector() {
-  const map = new Map();
-  return {
-    add(album) {
-      if (!album?.title || !album?.artist) return;
-      const key = `${album.artist.toLowerCase().trim()}:::${album.title.toLowerCase().trim()}`;
-      if (!map.has(key)) {
-        map.set(key, album);
-      } else {
-        const existing = map.get(key);
-        if (!existing.cover_url && album.cover_url) existing.cover_url = album.cover_url;
-        if (!existing.matched_track && album.matched_track) existing.matched_track = album.matched_track;
-      }
-    },
-    size: () => map.size,
-    values: () => Array.from(map.values()),
-  };
-}
-
-function mapItunesItem(item, matchedTrack = null) {
+function mapItunesItem(item, matchedTrack = null, popularityRank = null) {
+  const title = item.collectionName || '';
+  const isEp = /\s*-\s*EP$/i.test(title) || (item.trackCount != null && item.trackCount <= 6);
   return {
     external_id: `itunes-${item.collectionId}`,
     source: 'itunes',
-    title: item.collectionName,
+    title,
     artist: item.artistName,
     year: item.releaseDate?.substring(0, 4) || null,
     cover_url: item.artworkUrl100?.replace('100x100bb', '600x600bb') || null,
+    record_type: isEp ? 'ep' : 'album',
+    track_count: item.trackCount ?? null,
+    popularity_rank: popularityRank,
     ...(matchedTrack ? { matched_track: matchedTrack } : {}),
   };
 }
 
 async function resolveMusicBrainzArtist(cleanQ) {
-  const key = cleanQ.toLowerCase();
+  const key = normalizeSearchText(cleanQ);
   const cached = artistIdMemoryCache.get(key);
   if (cached && Date.now() - cached.timestamp < SEARCH_CACHE_TTL) {
     return cached.artist;
   }
 
   const escaped = escapeLucene(cleanQ);
-  const url = `https://musicbrainz.org/ws/2/artist?query=artist:"${encodeURIComponent(escaped)}"%20OR%20artist:${encodeURIComponent(escaped)}&fmt=json&limit=5`;
+  const url = `https://musicbrainz.org/ws/2/artist?query=artist:"${encodeURIComponent(escaped)}"%20OR%20artist:${encodeURIComponent(escaped)}&fmt=json&limit=8`;
   const res = await fetchMusicBrainzRateLimited(url);
   if (!res.ok) throw new Error(`MusicBrainz artist status ${res.status}`);
 
@@ -396,7 +393,10 @@ async function resolveMusicBrainzArtist(cleanQ) {
   const artists = data?.artists || [];
   if (artists.length === 0) return null;
 
-  const chosen = artists.find((a) => a.name?.toLowerCase().trim() === key) || artists[0];
+  const chosen =
+    artists.find((a) => normalizeSearchText(a.name) === key) ||
+    artists.find((a) => normalizeSearchText(a.name).startsWith(key)) ||
+    artists[0];
   const resolved = { id: chosen.id, name: chosen.name };
 
   setBoundedCache(artistIdMemoryCache, key, { timestamp: Date.now(), artist: resolved }, 200);
@@ -405,85 +405,128 @@ async function resolveMusicBrainzArtist(cleanQ) {
 
 async function fetchFullArtistResults(cleanQ) {
   const collector = createAlbumCollector();
-  let mbFailed = false;
+  const normQ = normalizeSearchText(cleanQ);
 
-  try {
-    const resolvedArtist = await resolveMusicBrainzArtist(cleanQ);
-    if (resolvedArtist?.id) {
-      const rgRes = await fetchMusicBrainzRateLimited(
-        `https://musicbrainz.org/ws/2/release-group?artist=${encodeURIComponent(resolvedArtist.id)}&type=album&fmt=json&limit=100&offset=0`
-      );
-      if (!rgRes.ok) throw new Error(`MusicBrainz browse status ${rgRes.status}`);
-
-      const rgData = await rgRes.json().catch(() => null);
-      const groups = (rgData?.['release-groups'] || []).sort((a, b) =>
-        (a['first-release-date'] || '9999').localeCompare(b['first-release-date'] || '9999')
-      );
-
-      for (const rg of groups) {
-        collector.add({
-          external_id: rg.id,
-          source: 'musicbrainz',
-          title: rg.title,
-          artist: resolvedArtist.name,
-          year: rg['first-release-date']?.substring(0, 4) || null,
-          cover_url: `https://coverartarchive.org/release-group/${rg.id}/front-250`,
-        });
-      }
+  const deezerPromise = (async () => {
+    const artist = await findDeezerArtist(cleanQ);
+    if (!artist?.id) return;
+    const albums = await fetchDeezerArtistAlbums(artist.id, artist.name, 50);
+    for (const alb of albums) {
+      collector.add(alb);
     }
-  } catch (err) {
-    mbFailed = true;
-    console.warn('MusicBrainz artist search error:', err.message);
-  }
+  })();
 
-  if (collector.size() === 0) {
-    try {
-      const artistRes = await fetch(
-        `https://itunes.apple.com/search?term=${encodeURIComponent(cleanQ)}&entity=musicArtist&limit=3`
+  const mbPromise = (async () => {
+    const resolvedArtist = await resolveMusicBrainzArtist(cleanQ);
+    if (!resolvedArtist?.id) return;
+    const rgRes = await fetchMusicBrainzRateLimited(
+      `https://musicbrainz.org/ws/2/release-group?artist=${encodeURIComponent(resolvedArtist.id)}&type=album|ep&fmt=json&limit=100&offset=0`
+    );
+    if (!rgRes.ok) throw new Error(`MusicBrainz browse status ${rgRes.status}`);
+
+    const rgData = await rgRes.json().catch(() => null);
+    for (const rg of rgData?.['release-groups'] || []) {
+      const secondary = (rg['secondary-types'] || []).map((s) => s.toLowerCase());
+      const primary = (rg['primary-type'] || '').toLowerCase();
+      let recordType = primary === 'ep' ? 'ep' : 'album';
+      if (secondary.includes('compilation') || secondary.includes('live') || secondary.includes('remix')) {
+        recordType = 'compile';
+      }
+      collector.add({
+        external_id: rg.id,
+        source: 'musicbrainz',
+        title: rg.title,
+        artist: resolvedArtist.name,
+        year: rg['first-release-date']?.substring(0, 4) || null,
+        cover_url: `https://coverartarchive.org/release-group/${rg.id}/front-250`,
+        record_type: recordType,
+      });
+    }
+  })();
+
+  const itunesPromise = (async () => {
+    const artistRes = await fetchWithTimeout(
+      `https://itunes.apple.com/search?term=${encodeURIComponent(cleanQ)}&entity=musicArtist&limit=6`
+    );
+    if (!artistRes.ok) return;
+    const artistData = await artistRes.json().catch(() => null);
+    const match =
+      (artistData?.results || []).find((a) => normalizeSearchText(a.artistName) === normQ) ||
+      (artistData?.results || []).find((a) => normalizeSearchText(a.artistName).startsWith(normQ)) ||
+      artistData?.results?.[0];
+
+    if (match?.artistId) {
+      const lookupRes = await fetchWithTimeout(
+        `https://itunes.apple.com/lookup?id=${match.artistId}&entity=album&limit=100`
       );
-      if (artistRes.ok) {
-        const artistData = await artistRes.json().catch(() => null);
-        const match =
-          (artistData?.results || []).find(
-            (a) => a.artistName?.toLowerCase().trim() === cleanQ.toLowerCase()
-          ) || artistData?.results?.[0];
-
-        if (match?.artistId) {
-          const lookupRes = await fetch(
-            `https://itunes.apple.com/lookup?id=${match.artistId}&entity=album&limit=100`
-          );
-          if (lookupRes.ok) {
-            const lookupData = await lookupRes.json().catch(() => null);
-            for (const item of lookupData?.results || []) {
-              if (item.wrapperType === 'collection' && item.collectionName) {
-                collector.add(mapItunesItem(item));
-              }
-            }
+      if (lookupRes.ok) {
+        const lookupData = await lookupRes.json().catch(() => null);
+        let idx = 0;
+        for (const item of lookupData?.results || []) {
+          if (item.wrapperType === 'collection' && item.collectionName) {
+            collector.add(mapItunesItem(item, null, idx));
+            idx += 1;
           }
         }
       }
-    } catch (err) {
-      console.warn('iTunes artist fallback error:', err.message);
-      if (mbFailed) throw new Error('No se pudo conectar con el servicio de música');
     }
+  })();
+
+  const [dzRes, mbRes, itunesRes] = await Promise.allSettled([deezerPromise, mbPromise, itunesPromise]);
+  if (dzRes.status === 'rejected') console.warn('Deezer artist search error:', dzRes.reason?.message);
+  if (mbRes.status === 'rejected') console.warn('MusicBrainz artist search error:', mbRes.reason?.message);
+  if (itunesRes.status === 'rejected') console.warn('iTunes artist search error:', itunesRes.reason?.message);
+
+  if (
+    collector.size() === 0 &&
+    dzRes.status === 'rejected' &&
+    mbRes.status === 'rejected' &&
+    itunesRes.status === 'rejected'
+  ) {
+    throw new Error('No se pudo conectar con el servicio de música');
   }
 
-  return collector.values();
+  return rankSearchResults(collector.values(), cleanQ, 'artist');
 }
 
 async function fetchFullAlbumResults(cleanQ) {
   const collector = createAlbumCollector();
-  let mbFailed = false;
 
-  try {
+  const deezerPromise = (async () => {
+    const res = await fetchWithTimeout(
+      `https://api.deezer.com/search/album?q=${encodeURIComponent(cleanQ)}&limit=40`
+    );
+    if (!res.ok) return;
+    const data = await res.json().catch(() => null);
+    (data?.data || []).forEach((item, idx) => {
+      if (!item?.title || !item?.artist?.name) return;
+      collector.add({
+        external_id: `deezer-${item.id}`,
+        source: 'deezer',
+        title: item.title,
+        artist: item.artist.name,
+        year: null,
+        cover_url: item.cover_xl || item.cover_big || item.cover_medium || null,
+        record_type: item.record_type || 'album',
+        track_count: item.nb_tracks ?? null,
+        popularity_rank: idx,
+      });
+    });
+  })();
+
+  const mbPromise = (async () => {
     const escaped = escapeLucene(cleanQ);
     const rgRes = await fetchMusicBrainzRateLimited(
-      `https://musicbrainz.org/ws/2/release-group?query=(releasegroup:"${encodeURIComponent(escaped)}"%20OR%20releasegroup:${encodeURIComponent(escaped)})%20AND%20primarytype:album&fmt=json&limit=75&offset=0`
+      `https://musicbrainz.org/ws/2/release-group?query=(releasegroup:"${encodeURIComponent(escaped)}"%20OR%20releasegroup:${encodeURIComponent(escaped)})%20AND%20(primarytype:album%20OR%20primarytype:ep)&fmt=json&limit=60&offset=0`
     );
     if (!rgRes.ok) throw new Error(`MusicBrainz album status ${rgRes.status}`);
 
     const rgData = await rgRes.json().catch(() => null);
     for (const rg of rgData?.['release-groups'] || []) {
+      const secondary = (rg['secondary-types'] || []).map((s) => s.toLowerCase());
+      const primary = (rg['primary-type'] || '').toLowerCase();
+      let recordType = primary === 'ep' ? 'ep' : 'album';
+      if (secondary.includes('compilation') || secondary.includes('live')) recordType = 'compile';
       collector.add({
         external_id: rg.id,
         source: 'musicbrainz',
@@ -491,43 +534,69 @@ async function fetchFullAlbumResults(cleanQ) {
         artist: rg['artist-credit']?.[0]?.name || 'Unknown Artist',
         year: rg['first-release-date']?.substring(0, 4) || null,
         cover_url: `https://coverartarchive.org/release-group/${rg.id}/front-250`,
+        record_type: recordType,
       });
     }
-  } catch (err) {
-    mbFailed = true;
-    console.warn('MusicBrainz album search error:', err.message);
+  })();
+
+  const itunesPromise = (async () => {
+    const itunesRes = await fetchWithTimeout(
+      `https://itunes.apple.com/search?term=${encodeURIComponent(cleanQ)}&entity=album&limit=50`
+    );
+    if (!itunesRes.ok) return;
+    const itunesData = await itunesRes.json().catch(() => null);
+    (itunesData?.results || []).forEach((item, idx) => {
+      collector.add(mapItunesItem(item, null, idx));
+    });
+  })();
+
+  const [dzRes, mbRes, itunesRes] = await Promise.allSettled([deezerPromise, mbPromise, itunesPromise]);
+  if (dzRes.status === 'rejected') console.warn('Deezer album search error:', dzRes.reason?.message);
+  if (mbRes.status === 'rejected') console.warn('MusicBrainz album search error:', mbRes.reason?.message);
+  if (itunesRes.status === 'rejected') console.warn('iTunes album search error:', itunesRes.reason?.message);
+
+  if (
+    collector.size() === 0 &&
+    dzRes.status === 'rejected' &&
+    mbRes.status === 'rejected' &&
+    itunesRes.status === 'rejected'
+  ) {
+    throw new Error('No se pudo conectar con el servicio de música');
   }
 
-  if (collector.size() < 4) {
-    try {
-      const itunesRes = await fetch(
-        `https://itunes.apple.com/search?term=${encodeURIComponent(cleanQ)}&entity=album&limit=40`
-      );
-      if (itunesRes.ok) {
-        const itunesData = await itunesRes.json().catch(() => null);
-        for (const item of itunesData?.results || []) {
-          collector.add(mapItunesItem(item));
-        }
-      }
-    } catch (err) {
-      console.warn('iTunes album fallback error:', err.message);
-      if (mbFailed && collector.size() === 0) {
-        throw new Error('No se pudo conectar con el servicio de música');
-      }
-    }
-  }
-
-  return collector.values();
+  return rankSearchResults(collector.values(), cleanQ, 'album');
 }
 
 async function fetchFullSongResults(cleanQ) {
   const collector = createAlbumCollector();
-  let mbFailed = false;
 
-  try {
+  const deezerPromise = (async () => {
+    const res = await fetchWithTimeout(
+      `https://api.deezer.com/search/track?q=${encodeURIComponent(cleanQ)}&limit=40`
+    );
+    if (!res.ok) return;
+    const data = await res.json().catch(() => null);
+    (data?.data || []).forEach((item, idx) => {
+      if (!item?.album?.title || !item?.artist?.name) return;
+      collector.add({
+        external_id: `deezer-${item.album.id}`,
+        source: 'deezer',
+        title: item.album.title,
+        artist: item.artist.name,
+        year: null,
+        cover_url: item.album.cover_xl || item.album.cover_big || item.album.cover_medium || null,
+        matched_track: item.title,
+        popularity: Number(item.rank || 0),
+        popularity_rank: idx,
+        record_type: 'album',
+      });
+    });
+  })();
+
+  const mbPromise = (async () => {
     const escaped = escapeLucene(cleanQ);
     const recRes = await fetchMusicBrainzRateLimited(
-      `https://musicbrainz.org/ws/2/recording?query=recording:"${encodeURIComponent(escaped)}"%20OR%20recording:${encodeURIComponent(escaped)}&fmt=json&limit=75&offset=0`
+      `https://musicbrainz.org/ws/2/recording?query=recording:"${encodeURIComponent(escaped)}"%20OR%20recording:${encodeURIComponent(escaped)}&fmt=json&limit=60&offset=0`
     );
     if (!recRes.ok) throw new Error(`MusicBrainz recording status ${recRes.status}`);
 
@@ -554,33 +623,36 @@ async function fetchFullSongResults(cleanQ) {
         }
       }
     }
-  } catch (err) {
-    mbFailed = true;
-    console.warn('MusicBrainz song search error:', err.message);
+  })();
+
+  const itunesPromise = (async () => {
+    const songRes = await fetchWithTimeout(
+      `https://itunes.apple.com/search?term=${encodeURIComponent(cleanQ)}&entity=song&limit=50`
+    );
+    if (!songRes.ok) return;
+    const songData = await songRes.json().catch(() => null);
+    (songData?.results || []).forEach((item, idx) => {
+      if (item.collectionName && item.artistName) {
+        collector.add(mapItunesItem(item, item.trackName, idx));
+      }
+    });
+  })();
+
+  const [dzRes, mbRes, itunesRes] = await Promise.allSettled([deezerPromise, mbPromise, itunesPromise]);
+  if (dzRes.status === 'rejected') console.warn('Deezer song search error:', dzRes.reason?.message);
+  if (mbRes.status === 'rejected') console.warn('MusicBrainz song search error:', mbRes.reason?.message);
+  if (itunesRes.status === 'rejected') console.warn('iTunes song search error:', itunesRes.reason?.message);
+
+  if (
+    collector.size() === 0 &&
+    dzRes.status === 'rejected' &&
+    mbRes.status === 'rejected' &&
+    itunesRes.status === 'rejected'
+  ) {
+    throw new Error('No se pudo conectar con el servicio de música');
   }
 
-  if (collector.size() < 4) {
-    try {
-      const songRes = await fetch(
-        `https://itunes.apple.com/search?term=${encodeURIComponent(cleanQ)}&entity=song&limit=40`
-      );
-      if (songRes.ok) {
-        const songData = await songRes.json().catch(() => null);
-        for (const item of songData?.results || []) {
-          if (item.collectionName && item.artistName) {
-            collector.add(mapItunesItem(item, item.trackName));
-          }
-        }
-      }
-    } catch (err) {
-      console.warn('iTunes song fallback error:', err.message);
-      if (mbFailed && collector.size() === 0) {
-        throw new Error('No se pudo conectar con el servicio de música');
-      }
-    }
-  }
-
-  return collector.values();
+  return rankSearchResults(collector.values(), cleanQ, 'song');
 }
 
 // Endpoints
@@ -680,6 +752,17 @@ router.get('/search', async (req, res) => {
   } catch (err) {
     console.error('Search endpoint error:', err);
     res.status(502).json({ error: err.message || 'Failed to search albums' });
+  }
+});
+
+router.get('/discover', async (req, res) => {
+  try {
+    const refresh = req.query.refresh === '1' || req.query.refresh === 'true';
+    const data = await getPersonalizedRecommendations(req.user.id, { refresh });
+    res.json(data);
+  } catch (err) {
+    console.error('Discover endpoint error:', err);
+    res.status(500).json({ error: 'Failed to build recommendations' });
   }
 });
 
@@ -844,6 +927,7 @@ router.post('/user-albums', (req, res) => {
     const savedTracks = db
       .prepare('SELECT * FROM user_album_tracks WHERE user_album_id = ? ORDER BY COALESCE(track_number, 999999) ASC')
       .all(userAlbumId);
+    invalidateDiscoverCache(userId);
     res.status(201).json({ ...userAlbum, tracks: savedTracks });
   } catch (err) {
     console.error('Error in POST /user-albums:', err);
@@ -910,6 +994,7 @@ router.put('/user-albums/:id', (req, res) => {
     const savedTracks = db
       .prepare('SELECT * FROM user_album_tracks WHERE user_album_id = ? ORDER BY COALESCE(track_number, 999999) ASC')
       .all(id);
+    invalidateDiscoverCache(userId);
     res.json({ ...updated, tracks: savedTracks });
   } catch {
     res.status(500).json({ error: 'Failed to update user album' });
