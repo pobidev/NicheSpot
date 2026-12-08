@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import { useAuth } from '../context/AuthContext';
 import { useTheme } from '../context/ThemeContext';
 import * as api from '../api';
+import { getPushState, subscribeToPush, unsubscribeFromPush } from '../push';
 import AlbumCard, { AlbumCover } from '../components/AlbumCard';
 import AlbumDetail from '../components/AlbumDetail';
 import UserAvatar from '../components/UserAvatar';
@@ -23,6 +24,7 @@ import {
   IconMusic,
   IconPlus,
   IconHeart,
+  IconBell,
 } from '../components/Icons';
 
 const PAGE_SIZE = 24;
@@ -128,6 +130,67 @@ export default function Profile() {
   // Modales
   const [themeModalOpen, setThemeModalOpen] = useState(false);
   const [selectedAlbum, setSelectedAlbum] = useState(null);
+
+  // Notificaciones Push
+  const [pushState, setPushState] = useState('loading'); // 'loading' | 'unsupported' | 'denied' | 'subscribed' | 'unsubscribed'
+  const [pushBusy, setPushBusy] = useState(false);
+  const [pushMessage, setPushMessage] = useState(null);
+
+  useEffect(() => {
+    let active = true;
+    getPushState().then((state) => {
+      if (active) setPushState(state);
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const handleTogglePush = async () => {
+    setPushBusy(true);
+    setPushMessage(null);
+    try {
+      if (pushState === 'subscribed') {
+        await unsubscribeFromPush();
+        setPushState('unsubscribed');
+        setPushMessage({ type: 'success', text: 'Notificaciones desactivadas en este dispositivo.' });
+      } else {
+        await subscribeToPush();
+        setPushState('subscribed');
+        setPushMessage({ type: 'success', text: 'Notificaciones activadas en este dispositivo.' });
+      }
+    } catch (err) {
+      const next = await getPushState();
+      setPushState(next);
+      setPushMessage({ type: 'error', text: err.message || 'No se pudieron configurar las notificaciones.' });
+    } finally {
+      setPushBusy(false);
+    }
+  };
+
+  const handleTestPush = async () => {
+    setPushBusy(true);
+    setPushMessage(null);
+    try {
+      const res = await api.sendTestPush();
+      if (res.sent > 0) {
+        setPushMessage({ type: 'success', text: 'Notificación de prueba enviada.' });
+      } else if (res.errors?.length > 0) {
+        const first = res.errors[0];
+        const code = first.statusCode ? ` (${first.statusCode})` : '';
+        setPushMessage({
+          type: 'error',
+          text: `El servicio Push rechazó el envío${code}: ${first.message}`,
+        });
+      } else {
+        setPushMessage({ type: 'error', text: 'No hay dispositivos activos registrados.' });
+      }
+    } catch (err) {
+      setPushMessage({ type: 'error', text: err.message || 'Error al enviar la prueba.' });
+    } finally {
+      setPushBusy(false);
+    }
+  };
 
   const loadData = useCallback((silent = false) => {
     if (!silent) setLoading(true);
@@ -1206,6 +1269,67 @@ export default function Profile() {
             }`}
           >
             {syncMessage.text}
+          </p>
+        )}
+      </div>
+
+      {/* 7b. Notificaciones Push (PWA) */}
+      <div className="bg-card border border-borderc rounded-2xl p-4 space-y-2.5 shadow-xs">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2 min-w-0">
+            <div className="w-8 h-8 rounded-xl bg-primarysubtle text-primary flex items-center justify-center flex-shrink-0">
+              <IconBell className="w-4 h-4" />
+            </div>
+            <div className="min-w-0">
+              <h3 className="text-xs font-bold text-main">Notificaciones Push</h3>
+              <p className="text-[11px] text-muted truncate">
+                {pushState === 'subscribed'
+                  ? 'Activas en este dispositivo'
+                  : pushState === 'denied'
+                    ? 'Bloqueadas en el navegador'
+                    : pushState === 'unsupported'
+                      ? 'No soportadas en este navegador'
+                      : 'Recomendaciones y solicitudes de amistad'}
+              </p>
+            </div>
+          </div>
+
+          {pushState !== 'unsupported' && pushState !== 'loading' && (
+            <div className="flex items-center gap-1.5 flex-shrink-0">
+              {pushState === 'subscribed' && (
+                <button
+                  type="button"
+                  onClick={handleTestPush}
+                  disabled={pushBusy}
+                  className="px-2.5 py-1.5 rounded-xl bg-inputbg hover:bg-cardhover border border-borderc text-xs font-semibold text-main transition-colors disabled:opacity-50"
+                >
+                  Probar
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={handleTogglePush}
+                disabled={pushBusy || pushState === 'denied'}
+                className={`px-3 py-1.5 rounded-xl text-xs font-semibold transition-colors flex items-center gap-1.5 active:scale-95 disabled:opacity-50 ${
+                  pushState === 'subscribed'
+                    ? 'bg-inputbg hover:bg-cardhover border border-borderc text-main'
+                    : 'bg-primary hover:bg-primaryhover text-white shadow-xs'
+                }`}
+              >
+                {pushBusy && <IconSpinner className="w-3.5 h-3.5" />}
+                <span>{pushState === 'subscribed' ? 'Desactivar' : 'Activar'}</span>
+              </button>
+            </div>
+          )}
+        </div>
+
+        {pushMessage && (
+          <p
+            className={`text-xs ${
+              pushMessage.type === 'success' ? 'text-primary font-medium' : 'text-red-400'
+            }`}
+          >
+            {pushMessage.text}
           </p>
         )}
       </div>

@@ -10,6 +10,9 @@ services:
       - JWT_SECRET=${JWT_SECRET:-change-me}
       - LASTFM_API_KEY=${LASTFM_API_KEY:-}
       - DB_PATH=/app/data/nichospot.db
+      - VAPID_PUBLIC_KEY=${VAPID_PUBLIC_KEY:-}
+      - VAPID_PRIVATE_KEY=${VAPID_PRIVATE_KEY:-}
+      - VAPID_SUBJECT=${VAPID_SUBJECT:-mailto:noreply@nichospot.app}
     restart: unless-stopped
 
 volumes:

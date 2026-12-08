@@ -5,6 +5,20 @@ import db, {
 } from '../db.js';
 import { authenticateToken } from '../middleware/auth.js';
 import { normalizeMusicText, normalizeTrackTitle } from './profile.js';
+import { sendPushToUser, getUserDisplayName } from '../push.js';
+
+function sendRecommendationFeedbackPush({ recommenderId, listenerId, albumId, rating }) {
+  const album = db.prepare('SELECT title, artist FROM albums WHERE id = ?').get(albumId);
+  if (!album) return;
+  const listenerName = getUserDisplayName(listenerId);
+  const ratingText = rating != null ? ` y le dio ${rating}/10` : '';
+  void sendPushToUser(recommenderId, {
+    title: 'Recomendación escuchada',
+    body: `${listenerName} escuchó «${album.title}» de ${album.artist}${ratingText}`,
+    url: '/friends',
+    tag: `rec-feedback-${albumId}`,
+  });
+}
 
 const router = Router();
 router.use(authenticateToken);
@@ -803,13 +817,21 @@ router.post('/user-albums', (req, res) => {
 
     if (recommenderIdToNotify) {
       const finalRow = db.prepare('SELECT rating, note FROM user_albums WHERE id = ?').get(userAlbumId);
-      createRecommendationNotification({
+      const created = createRecommendationNotification({
         recommenderId: recommenderIdToNotify,
         listenerId: userId,
         albumId: effectiveAlbumId,
         rating: finalRow?.rating ?? null,
         note: finalRow?.note ?? null,
       });
+      if (created) {
+        sendRecommendationFeedbackPush({
+          recommenderId: recommenderIdToNotify,
+          listenerId: userId,
+          albumId: effectiveAlbumId,
+          rating: finalRow?.rating ?? null,
+        });
+      }
     }
 
     if (finalStatus !== 'listened') {
@@ -861,13 +883,21 @@ router.put('/user-albums/:id', (req, res) => {
     ).run(nextStatus, parsedRating, cleanNote, preservedRecommenderId, id, userId);
 
     if (nextStatus === 'listened' && existing.status !== 'listened' && preservedRecommenderId) {
-      createRecommendationNotification({
+      const created = createRecommendationNotification({
         recommenderId: preservedRecommenderId,
         listenerId: userId,
         albumId: existing.album_id,
         rating: parsedRating,
         note: cleanNote,
       });
+      if (created) {
+        sendRecommendationFeedbackPush({
+          recommenderId: preservedRecommenderId,
+          listenerId: userId,
+          albumId: existing.album_id,
+          rating: parsedRating,
+        });
+      }
     }
 
     if (nextStatus !== 'listened') {
@@ -996,6 +1026,14 @@ router.post('/recommend', (req, res) => {
          VALUES (?, ?, 'to_listen', ?, 1)`
       ).run(friend_id, album_id, userId);
     }
+
+    const senderName = getUserDisplayName(userId);
+    void sendPushToUser(friend_id, {
+      title: 'Nueva recomendación',
+      body: `${senderName} te ha recomendado «${album.title}» de ${album.artist}`,
+      url: '/friends',
+      tag: `rec-received-${album.id}`,
+    });
 
     res.json({ success: true, message: 'Álbum recomendado con éxito' });
   } catch (err) {

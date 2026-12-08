@@ -122,6 +122,25 @@ db.exec(`
     updated_at TEXT DEFAULT (datetime('now')),
     PRIMARY KEY (artist_norm, album_norm)
   );
+
+  CREATE TABLE IF NOT EXISTS app_settings (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+  );
+
+  CREATE TABLE IF NOT EXISTS push_subscriptions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    endpoint TEXT UNIQUE NOT NULL,
+    p256dh TEXT NOT NULL,
+    auth TEXT NOT NULL,
+    user_agent TEXT,
+    created_at TEXT DEFAULT (datetime('now')),
+    updated_at TEXT DEFAULT (datetime('now'))
+  );
+
+  CREATE INDEX IF NOT EXISTS idx_push_subscriptions_user
+  ON push_subscriptions(user_id);
 `);
 
 // Safe migration if user_albums already existed with old CHECK constraint on status
@@ -265,8 +284,8 @@ export function createRecommendationNotification({
   rating = null,
   note = null,
 }) {
-  if (!recommenderId || !listenerId || !albumId) return;
-  if (Number(recommenderId) === Number(listenerId)) return;
+  if (!recommenderId || !listenerId || !albumId) return false;
+  if (Number(recommenderId) === Number(listenerId)) return false;
 
   const recentDuplicate = db
     .prepare(
@@ -281,7 +300,7 @@ export function createRecommendationNotification({
     )
     .get(recommenderId, listenerId, albumId);
 
-  if (recentDuplicate) return;
+  if (recentDuplicate) return false;
 
   db.prepare(
     `INSERT INTO recommendation_notifications (recommender_id, listener_id, album_id, rating, note, seen)
@@ -293,6 +312,7 @@ export function createRecommendationNotification({
     rating != null ? Number(rating) : null,
     note || null
   );
+  return true;
 }
 
 db.resolveFavoriteAlbums = resolveFavoriteAlbums;

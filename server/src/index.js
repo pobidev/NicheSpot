@@ -9,6 +9,7 @@ import authRoutes from './routes/auth.js';
 import albumRoutes from './routes/albums.js';
 import friendRoutes from './routes/friends.js';
 import profileRoutes from './routes/profile.js';
+import pushRoutes from './routes/push.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -23,6 +24,7 @@ app.use('/api/auth', authRoutes);
 app.use('/api/albums', albumRoutes);
 app.use('/api/friends', friendRoutes);
 app.use('/api/profile', profileRoutes);
+app.use('/api/push', pushRoutes);
 
 if (process.env.NODE_ENV === 'production') {
   const localDist = path.join(__dirname, '../../client/dist');

@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import db, { resolveFavoriteAlbums, resolveFavoriteTracks } from '../db.js';
 import { authenticateToken } from '../middleware/auth.js';
+import { sendPushToUser, getUserDisplayName } from '../push.js';
 
 const router = Router();
 router.use(authenticateToken);
@@ -214,6 +215,13 @@ router.post('/request', (req, res) => {
       if (existing.status === 'pending' && Number(existing.user_id) === Number(friend_id)) {
         db.prepare("UPDATE friendships SET status = 'accepted' WHERE id = ?").run(existing.id);
         const accepted = db.prepare('SELECT * FROM friendships WHERE id = ?').get(existing.id);
+        const accepterName = getUserDisplayName(userId);
+        void sendPushToUser(friend_id, {
+          title: 'Solicitud aceptada',
+          body: `${accepterName} aceptó tu solicitud de amistad`,
+          url: '/friends',
+          tag: `friend-acc-${userId}`,
+        });
         return res.json(accepted);
       }
       return res.status(409).json({ error: 'Friendship already exists' });
@@ -224,6 +232,13 @@ router.post('/request', (req, res) => {
     ).run(userId, friend_id);
 
     const friendship = db.prepare('SELECT * FROM friendships WHERE id = ?').get(result.lastInsertRowid);
+    const senderName = getUserDisplayName(userId);
+    void sendPushToUser(friend_id, {
+      title: 'Nueva solicitud de amistad',
+      body: `${senderName} te ha enviado una solicitud de amistad`,
+      url: '/friends',
+      tag: `friend-req-${userId}`,
+    });
     res.status(201).json(friendship);
   } catch {
     res.status(500).json({ error: 'Failed to send friend request' });
@@ -242,6 +257,15 @@ router.put('/:id/accept', (req, res) => {
     if (result.changes === 0) return res.status(404).json({ error: 'Friend request not found' });
 
     const friendship = db.prepare('SELECT * FROM friendships WHERE id = ?').get(id);
+    if (friendship?.user_id) {
+      const accepterName = getUserDisplayName(userId);
+      void sendPushToUser(friendship.user_id, {
+        title: 'Solicitud aceptada',
+        body: `${accepterName} aceptó tu solicitud de amistad`,
+        url: '/friends',
+        tag: `friend-acc-${userId}`,
+      });
+    }
     res.json(friendship);
   } catch {
     res.status(500).json({ error: 'Failed to accept friend request' });

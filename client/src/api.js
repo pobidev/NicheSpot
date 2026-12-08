@@ -157,6 +157,17 @@ export const updateFavoriteTracks = (tracks) =>
 export const syncLastfm = () => api('/api/profile/sync-lastfm', { method: 'POST' });
 export const getLastfmSyncStatus = () => api('/api/profile/sync-lastfm/status');
 
+export const getVapidPublicKey = () => api('/api/push/vapid-public-key');
+export const subscribePush = (subscription) =>
+  api('/api/push/subscribe', { method: 'POST', body: JSON.stringify({ subscription }) });
+export const unsubscribePush = (endpoint, tokenOverride) =>
+  api('/api/push/unsubscribe', {
+    method: 'POST',
+    body: JSON.stringify({ endpoint }),
+    ...(tokenOverride ? { headers: { Authorization: `Bearer ${tokenOverride}` } } : {}),
+  });
+export const sendTestPush = () => api('/api/push/test', { method: 'POST' });
+
 export function prefetchTabData() {
   if (!localStorage.getItem('token')) return;
   const run = () => {

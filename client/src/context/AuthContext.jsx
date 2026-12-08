@@ -1,5 +1,6 @@
 import { createContext, useContext, useState } from 'react';
 import { clearCache } from '../api';
+import { unsubscribeFromPush } from '../push';
 
 const AuthContext = createContext(null);
 
@@ -18,6 +19,7 @@ export function AuthProvider({ children }) {
   };
 
   const logout = () => {
+    void unsubscribeFromPush();
     clearCache();
     localStorage.removeItem('token');
     localStorage.removeItem('user');

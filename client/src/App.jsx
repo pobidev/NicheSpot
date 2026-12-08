@@ -3,6 +3,7 @@ import { BrowserRouter, Routes, Route, Navigate, useLocation } from 'react-route
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { ThemeProvider } from './context/ThemeContext';
 import { prefetchTabData } from './api';
+import { syncExistingPushSubscription } from './push';
 import BottomNav from './components/BottomNav';
 import Login from './pages/Login';
 import Search from './pages/Search';
@@ -30,7 +31,10 @@ function AppRoutes() {
   const { token } = useAuth();
 
   useEffect(() => {
-    if (token) prefetchTabData();
+    if (token) {
+      prefetchTabData();
+      syncExistingPushSubscription();
+    }
   }, [token]);
 
   if (!token) return <Login />;
