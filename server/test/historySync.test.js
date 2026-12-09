@@ -1022,3 +1022,61 @@ test('does not poison track_album_cache with NULL on Deezer quota error (code 4)
   const ua = db.prepare('SELECT status FROM user_albums WHERE user_id = ?').get(userId);
   assert.equal(ua.status, 'listened');
 });
+
+test('marks album listened at >=30% (>=2 distinct tracks) or >=3 distinct tracks, but ignores 1 repeated track', async () => {
+  const userId = createUser('threshold_user');
+  const lpTracks = Array.from({ length: 12 }, (_, i) => `LP Track ${i + 1}`);
+  const epTracks = ['EP 1', 'EP 2', 'EP 3', 'EP 4', 'EP 5'];
+
+  const mockFetch = async (url) => {
+    const u = String(url);
+    if (u.includes('api.deezer.com/search/album')) {
+      if (u.toLowerCase().includes('twelve')) {
+        return { ok: true, json: async () => ({ data: [{ id: 6001, title: 'Twelve LP', record_type: 'album', artist: { name: 'Thresh Band' } }] }) };
+      }
+      if (u.toLowerCase().includes('five')) {
+        return { ok: true, json: async () => ({ data: [{ id: 6002, title: 'Five EP', record_type: 'ep', artist: { name: 'Thresh Band' } }] }) };
+      }
+      if (u.toLowerCase().includes('one%20hit') || u.toLowerCase().includes('one+hit')) {
+        return { ok: true, json: async () => ({ data: [{ id: 6003, title: 'One Hit LP', record_type: 'album', artist: { name: 'Thresh Band' } }] }) };
+      }
+    }
+    if (u.endsWith('/album/6001')) {
+      return { ok: true, json: async () => ({ id: 6001, title: 'Twelve LP', record_type: 'album', nb_tracks: 12, artist: { name: 'Thresh Band' }, tracks: { data: lpTracks.map((title) => ({ title })) } }) };
+    }
+    if (u.endsWith('/album/6002')) {
+      return { ok: true, json: async () => ({ id: 6002, title: 'Five EP', record_type: 'ep', nb_tracks: 5, artist: { name: 'Thresh Band' }, tracks: { data: epTracks.map((title) => ({ title })) } }) };
+    }
+    if (u.endsWith('/album/6003')) {
+      return { ok: true, json: async () => ({ id: 6003, title: 'One Hit LP', record_type: 'album', nb_tracks: 10, artist: { name: 'Thresh Band' }, tracks: { data: Array.from({ length: 10 }, (_, i) => ({ title: `Hit ${i + 1}` })) } }) };
+    }
+    return { ok: true, json: async () => ({ results: [], data: [] }) };
+  };
+
+  const summary = await ingestListeningHistory({
+    userId,
+    source: 'spotify',
+    mode: 'snapshot',
+    tracks: [
+      // 3 of 12 (25% but >=3 distinct) -> listened
+      { artist: 'Thresh Band', album: 'Twelve LP', track: 'LP Track 1', count: 1, last_played_uts: 1700400001 },
+      { artist: 'Thresh Band', album: 'Twelve LP', track: 'LP Track 2', count: 1, last_played_uts: 1700400002 },
+      { artist: 'Thresh Band', album: 'Twelve LP', track: 'LP Track 3', count: 1, last_played_uts: 1700400003 },
+      // 2 of 5 (40% >= 30% and >=2 distinct) -> listened
+      { artist: 'Thresh Band', album: 'Five EP', track: 'EP 1', count: 1, last_played_uts: 1700400004 },
+      { artist: 'Thresh Band', album: 'Five EP', track: 'EP 2', count: 1, last_played_uts: 1700400005 },
+      // 1 of 10 repeated 15 times -> skipped (only 1 distinct track)
+      { artist: 'Thresh Band', album: 'One Hit LP', track: 'Hit 1', count: 15, last_played_uts: 1700400006 },
+    ],
+    fetchImpl: mockFetch,
+    database: db,
+  });
+
+  assert.equal(summary.imported, 2);
+  assert.equal(summary.skipped_incomplete, 1);
+  const titles = db
+    .prepare('SELECT a.title FROM user_albums ua JOIN albums a ON a.id = ua.album_id WHERE ua.user_id = ? ORDER BY a.title')
+    .all(userId)
+    .map((r) => r.title);
+  assert.deepEqual(titles, ['Five EP', 'Twelve LP']);
+});

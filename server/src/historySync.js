@@ -7,9 +7,9 @@ const TRACKLIST_NEGATIVE_TTL_MS = 24 * 60 * 60 * 1000; // 24h para tracklists va
 const TRACK_ALBUM_CACHE_TTL_MS = 30 * 24 * 60 * 60 * 1000; // 30 días
 const TRACK_ALBUM_NEGATIVE_CACHE_TTL_MS = 24 * 60 * 60 * 1000; // 24h para negativos confirmados
 const MIN_VALID_ALBUM_TRACKS = 4;
-const COMPLETE_LISTEN_RATIO = 0.5;
-const LONG_ALBUM_TRACK_THRESHOLD = 15;
-const LONG_ALBUM_MIN_LISTENED_TRACKS = 6;
+const COMPLETE_LISTEN_RATIO = 0.3;
+const MIN_EP_LISTENED_TRACKS = 2;
+const MIN_LISTENED_DISTINCT_TRACKS = 3;
 const SYNC_CONCURRENCY = 3;
 const LISTENBRAINZ_BATCH_SIZE = 50;
 const LISTENBRAINZ_MAX_QUERY_CHARS = 220;
@@ -1329,26 +1329,24 @@ function classifyAlbumStatus(officialTracks, scrobbledSet, playcount = 1) {
       }
     }
 
-    if (matchedCount / officialTracks.length > COMPLETE_LISTEN_RATIO) {
-      return { status: 'listened', matchedCount };
-    }
     if (
-      officialTracks.length > LONG_ALBUM_TRACK_THRESHOLD &&
-      (matchedCount >= LONG_ALBUM_MIN_LISTENED_TRACKS || scrobbledSet.size >= LONG_ALBUM_MIN_LISTENED_TRACKS)
+      (matchedCount >= MIN_EP_LISTENED_TRACKS && matchedCount / officialTracks.length >= COMPLETE_LISTEN_RATIO) ||
+      matchedCount >= MIN_LISTENED_DISTINCT_TRACKS ||
+      scrobbledSet.size >= MIN_LISTENED_DISTINCT_TRACKS
     ) {
       return { status: 'listened', matchedCount };
     }
     return { status: null, matchedCount };
   }
 
-  if (scrobbledSet.size >= MIN_VALID_ALBUM_TRACKS) {
+  if (scrobbledSet.size >= MIN_LISTENED_DISTINCT_TRACKS) {
     return { status: 'listened', matchedCount };
   }
   if (scrobbledSet.size > 0) {
     return { status: null, matchedCount };
   }
   return {
-    status: Number(playcount || 0) >= MIN_VALID_ALBUM_TRACKS ? 'listened' : null,
+    status: Number(playcount || 0) >= MIN_LISTENED_DISTINCT_TRACKS ? 'listened' : null,
     matchedCount,
   };
 }
@@ -1582,7 +1580,10 @@ export async function ingestListeningHistory({
     }
 
     if (job && job.resolved_checked > 0) {
-      job.message = `Identificando álbumes (${job.resolved_checked}/${job.resolved_total})...`;
+      job.message =
+        remainingAfterCache.length > 0
+          ? `${job.resolved_checked} en caché, consultando ${remainingAfterCache.length} restantes...`
+          : `${job.resolved_checked} canciones resueltas desde caché...`;
       // Reset phase_started_at after instant cache hits so ETA reflects actual network speed
       job.phase_started_at = Date.now();
     }
