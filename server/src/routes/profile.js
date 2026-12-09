@@ -262,7 +262,12 @@ router.put('/favorite-tracks', (req, res) => {
 
 router.get('/sync-status', (req, res) => {
   const job = getSyncJob(req.user.id);
-  res.json(job || { status: 'idle' });
+  const hasListenbrainzTurbo = Boolean(process.env.LISTENBRAINZ_TOKEN);
+  res.json(
+    job
+      ? { ...job, has_listenbrainz_turbo: hasListenbrainzTurbo }
+      : { status: 'idle', has_listenbrainz_turbo: hasListenbrainzTurbo }
+  );
 });
 
 router.get('/sync-lastfm/status', (req, res) => {

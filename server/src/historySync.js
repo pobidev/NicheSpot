@@ -7,6 +7,8 @@ const TRACK_ALBUM_CACHE_TTL_MS = 30 * 24 * 60 * 60 * 1000; // 30 días
 const MIN_VALID_ALBUM_TRACKS = 4;
 const COMPLETE_LISTEN_RATIO = 0.8;
 const SYNC_CONCURRENCY = 6;
+const LISTENBRAINZ_BATCH_SIZE = 75;
+const PROGRESSIVE_FLUSH_SIZE = 100;
 
 const SINGLE_TITLE_RE = /\s*[-–—]\s*single$|\((?:single|single version)\)\s*$/i;
 const COMPILATION_OR_NOISE_RE =
@@ -15,6 +17,26 @@ const COMPILATION_OR_NOISE_RE =
 let lastLastfmCallAt = 0;
 let deezerNextSlotAt = 0;
 let itunesNextSlotAt = 0;
+let itunesBlockedUntil = 0;
+
+function updateJobEta(job, done, total) {
+  if (!job) return;
+  if (!total || total <= 0) {
+    job.eta_seconds = null;
+    return;
+  }
+  if (done >= total) {
+    job.eta_seconds = 0;
+    return;
+  }
+  const elapsedSec = (Date.now() - (job.phase_started_at || job.started_at || Date.now())) / 1000;
+  if (done >= 5 && elapsedSec >= 1) {
+    const rate = done / elapsedSec;
+    if (rate > 0) {
+      job.eta_seconds = Math.max(1, Math.round((total - done) / rate));
+    }
+  }
+}
 
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -128,6 +150,9 @@ export function startSyncJob(userId, source, message) {
     partially_listened: 0,
     total_found: 0,
     started_at: Date.now(),
+    phase_started_at: Date.now(),
+    eta_seconds: null,
+    has_listenbrainz_turbo: Boolean(process.env.LISTENBRAINZ_TOKEN),
     finished_at: null,
     error: null,
   };
@@ -190,37 +215,32 @@ async function fetchDeezerJson(url, fetchImpl = fetch, retries = 2) {
   return null;
 }
 
-async function fetchItunesJson(url, fetchImpl = fetch, retries = 1) {
-  for (let attempt = 0; attempt <= retries; attempt++) {
-    if (fetchImpl === fetch) {
-      await reserveSlot('itunes', 350);
-    }
+async function fetchItunesJson(url, fetchImpl = fetch) {
+  if (fetchImpl === fetch) {
+    if (Date.now() < itunesBlockedUntil) return null;
+    await reserveSlot('itunes', 350);
+    if (Date.now() < itunesBlockedUntil) return null;
+  }
 
-    const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 8000);
-    try {
-      const res = await fetchImpl(url, { signal: controller.signal });
-      clearTimeout(timeoutId);
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), 7000);
+  try {
+    const res = await fetchImpl(url, { signal: controller.signal });
+    clearTimeout(timeoutId);
 
-      if (res.status === 429 || res.status === 403) {
-        if (attempt < retries && fetchImpl === fetch) {
-          await sleep(2500 * (attempt + 1));
-          continue;
-        }
-        return null;
-      }
-      if (!res.ok) return null;
-      return await res.json().catch(() => null);
-    } catch {
-      clearTimeout(timeoutId);
-      if (attempt < retries && fetchImpl === fetch) {
-        await sleep(1000 * (attempt + 1));
-        continue;
+    if (res.status === 429 || res.status === 403) {
+      // Circuit-breaker: stop hitting iTunes for 60s instead of stalling the whole import
+      if (fetchImpl === fetch) {
+        itunesBlockedUntil = Date.now() + 60_000;
       }
       return null;
     }
+    if (!res.ok) return null;
+    return await res.json().catch(() => null);
+  } catch {
+    clearTimeout(timeoutId);
+    return null;
   }
-  return null;
 }
 
 export async function fetchLastfmWithRetry(url, retries = 3, fetchImpl = fetch) {
@@ -495,10 +515,184 @@ async function fetchDeezerAlbumDetail(
   return detail;
 }
 
+async function prefetchDeezerArtistAlbums(
+  artist,
+  neededTrackCount,
+  { fetchImpl = fetch, database = db, artistTrackIndex = null } = {}
+) {
+  if (!artistTrackIndex || neededTrackCount < 4) return;
+  const searchData = await fetchDeezerJson(
+    `https://api.deezer.com/search/artist?q=${encodeURIComponent(artist)}&limit=5`,
+    fetchImpl
+  );
+  const artists = Array.isArray(searchData?.data) ? searchData.data : [];
+  const bestArtist = artists.find((a) => a?.id && artistRoughMatch(a.name, artist));
+  if (!bestArtist) return;
+
+  const albumsData = await fetchDeezerJson(
+    `https://api.deezer.com/artist/${encodeURIComponent(bestArtist.id)}/albums?limit=50`,
+    fetchImpl
+  );
+  const rawAlbums = Array.isArray(albumsData?.data) ? albumsData.data : [];
+  const seenCanon = new Set();
+  const validAlbums = [];
+  for (const a of rawAlbums) {
+    if (!a?.id || !a?.title) continue;
+    const rt = String(a.record_type || '').toLowerCase();
+    if (rt !== 'album' && rt !== 'ep') continue;
+    if (isSuspectedSingleTitle(a.title)) continue;
+    const cKey = canonicalAlbumKey(bestArtist.name || artist, a.title);
+    if (!cKey || seenCanon.has(cKey)) continue;
+    seenCanon.add(cKey);
+    validAlbums.push(a);
+  }
+
+  // Only prefetch if studio discography has fewer albums than tracks we need to resolve
+  if (validAlbums.length === 0 || validAlbums.length > Math.min(neededTrackCount, 15)) {
+    return;
+  }
+
+  for (const alb of validAlbums) {
+    await fetchDeezerAlbumDetail(alb.id, { fetchImpl, database, artistTrackIndex });
+  }
+}
+
+async function resolveBatchWithListenBrainz(
+  items,
+  { token, fetchImpl = fetch, database = db, job = null } = {}
+) {
+  const resolvedMap = new Map();
+  if (!token || !Array.isArray(items) || items.length === 0) return resolvedMap;
+
+  const saveCacheStmt = database.prepare(
+    `INSERT INTO track_album_cache (
+       artist_norm, track_norm, album_title, artist_name, cover_url, year,
+       deezer_album_id, itunes_collection_id, record_type, track_count, updated_at
+     )
+     VALUES (?, ?, ?, ?, NULL, NULL, NULL, NULL, NULL, NULL, datetime('now'))
+     ON CONFLICT(artist_norm, track_norm) DO UPDATE SET
+       album_title = excluded.album_title,
+       artist_name = excluded.artist_name,
+       updated_at = datetime('now')`
+  );
+
+  for (let offset = 0; offset < items.length; offset += LISTENBRAINZ_BATCH_SIZE) {
+    const chunk = items.slice(offset, offset + LISTENBRAINZ_BATCH_SIZE);
+    const body = JSON.stringify({
+      recordings: chunk.map((it) => ({
+        artist_name: it.artist,
+        recording_name: it.trackTitle,
+      })),
+    });
+
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 12000);
+    let res;
+    try {
+      res = await fetchImpl('https://api.listenbrainz.org/1/metadata/lookup/', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Token ${token}`,
+        },
+        body,
+        signal: controller.signal,
+      });
+      clearTimeout(timeoutId);
+    } catch {
+      clearTimeout(timeoutId);
+      break;
+    }
+
+    if (res.status === 401 || res.status === 403) {
+      // Invalid token: stop ListenBrainz and fall back cleanly to Deezer
+      break;
+    }
+
+    if (res.status === 429) {
+      const resetIn = Number(res.headers?.get?.('x-ratelimit-reset-in') || 5);
+      if (fetchImpl === fetch) {
+        await sleep(Math.min(10000, Math.max(1000, resetIn * 1000)));
+      }
+      offset -= LISTENBRAINZ_BATCH_SIZE;
+      continue;
+    }
+
+    if (!res.ok) break;
+
+    const data = await res.json().catch(() => null);
+    const matches = Array.isArray(data)
+      ? data
+      : Array.isArray(data?.recordings)
+        ? data.recordings
+        : [];
+
+    const toCache = [];
+    for (let i = 0; i < chunk.length; i++) {
+      const item = chunk[i];
+      const match = matches[i];
+      const releaseName = String(match?.release_name || '').trim();
+      const artistName = String(match?.artist_credit_name || item.artist).trim();
+
+      if (!releaseName || isSuspectedSingleTitle(releaseName)) continue;
+
+      const cKey = canonicalAlbumKey(artistName, releaseName);
+      if (item.excludeAlbumKeys && cKey && item.excludeAlbumKeys.has(cKey)) continue;
+
+      const resolved = {
+        albumTitle: releaseName,
+        artistName,
+        coverUrl: null,
+        year: null,
+        deezerAlbumId: null,
+        itunesCollectionId: null,
+        recordType: null,
+        trackCount: null,
+      };
+      resolvedMap.set(item.mKey, resolved);
+      toCache.push({
+        artistNorm: item.artistNorm,
+        trackNorm: normalizeTrackTitle(item.trackTitle),
+        albumTitle: releaseName,
+        artistName,
+      });
+    }
+
+    if (toCache.length > 0) {
+      database.transaction(() => {
+        for (const row of toCache) {
+          saveCacheStmt.run(row.artistNorm, row.trackNorm, row.albumTitle, row.artistName);
+        }
+      })();
+    }
+
+    if (job) {
+      job.resolved_checked += toCache.length;
+      updateJobEta(job, job.resolved_checked, job.resolved_total);
+      job.message = `Identificando álbumes (${job.resolved_checked}/${job.resolved_total})...`;
+    }
+
+    const remaining = Number(res.headers?.get?.('x-ratelimit-remaining'));
+    if (fetchImpl === fetch && Number.isFinite(remaining) && remaining <= 2) {
+      const resetIn = Number(res.headers?.get?.('x-ratelimit-reset-in') || 2);
+      await sleep(Math.min(6000, Math.max(500, resetIn * 1000)));
+    }
+  }
+
+  return resolvedMap;
+}
+
 export async function resolveTrackToAlbum(
   artist,
   trackTitle,
-  { fetchImpl = fetch, database = db, artistTrackIndex = null, excludeAlbumKeys = null } = {}
+  {
+    fetchImpl = fetch,
+    database = db,
+    artistTrackIndex = null,
+    excludeAlbumKeys = null,
+    apiKey = process.env.LASTFM_API_KEY,
+    skipItunesFallback = false,
+  } = {}
 ) {
   const artistNorm = normalizeMusicText(artist);
   const trackNorm = normalizeTrackTitle(trackTitle);
@@ -554,6 +748,7 @@ export async function resolveTrackToAlbum(
   }
 
   let resolved = null;
+  let sawDeezerTrackMatch = false;
 
   // 2. Deezer Track Search (primary: fast, high quota, verifiable album record_type + tracklist)
   const dzData = await fetchDeezerJson(
@@ -574,6 +769,7 @@ export async function resolveTrackToAlbum(
         exactTrack || normalizeSearchText(r.title).includes(normalizeSearchText(trackNorm));
       if (!roughTrack) continue;
 
+      sawDeezerTrackMatch = true;
       if (isSuspectedSingleTitle(r.album.title)) continue;
 
       const cKey = canonicalAlbumKey(r.artist.name, r.album.title);
@@ -583,16 +779,19 @@ export async function resolveTrackToAlbum(
       if (seenAlbumIds.has(albumId)) continue;
       seenAlbumIds.add(albumId);
 
+      const isEponymous = normalizeTrackTitle(r.album.title) === trackNorm;
       let score = exactTrack ? 6 : 3;
-      // Prefer album titles different from track title (singles are usually eponymous)
-      if (normalizeTrackTitle(r.album.title) !== trackNorm) score += 3;
-      candidates.push({ item: r, score });
+      if (!isEponymous) score += 3;
+      candidates.push({ item: r, score, isEponymous });
     }
 
     candidates.sort((a, b) => b.score - a.score);
 
-    // Inspect up to top 3 distinct albums to verify >=4 tracks and not a single
-    for (const cand of candidates.slice(0, 3)) {
+    // Inspect up to top 2 distinct albums (skip 2nd if 1st was a single and 2nd is also eponymous)
+    for (let i = 0; i < Math.min(2, candidates.length); i++) {
+      const cand = candidates[i];
+      if (i > 0 && cand.isEponymous) break;
+
       const r = cand.item;
       if (r.album.id) {
         const detail = await fetchDeezerAlbumDetail(r.album.id, {
@@ -624,7 +823,6 @@ export async function resolveTrackToAlbum(
         }
       }
 
-      // Fallback if album detail fetch returned null but title wasn't a single
       resolved = {
         albumTitle: r.album.title.trim(),
         artistName: r.artist.name.trim(),
@@ -639,8 +837,36 @@ export async function resolveTrackToAlbum(
     }
   }
 
-  // 3. iTunes Song Search fallback (includes trackCount directly)
-  if (!resolved) {
+  // 3. Last.fm track.getInfo fallback (separate rate-limit lane, only if Deezer didn't match at all)
+  if (!resolved && !sawDeezerTrackMatch && apiKey) {
+    const lfmUrl = `https://ws.audioscrobbler.com/2.0/?method=track.getinfo&api_key=${encodeURIComponent(
+      apiKey
+    )}&artist=${encodeURIComponent(artist)}&track=${encodeURIComponent(trackTitle)}&format=json`;
+    const lfmData = await fetchLastfmWithRetry(lfmUrl, 1, fetchImpl);
+    const albTitle = String(lfmData?.track?.album?.title || '').trim();
+    const albArtist = String(lfmData?.track?.album?.artist || lfmData?.track?.artist?.name || artist).trim();
+    if (albTitle && !isSuspectedSingleTitle(albTitle)) {
+      const cKey = canonicalAlbumKey(albArtist, albTitle);
+      if (!excludeAlbumKeys || !cKey || !excludeAlbumKeys.has(cKey)) {
+        const img = lfmData?.track?.album?.image?.find?.(
+          (i) => i.size === 'extralarge' || i.size === 'large'
+        )?.['#text'];
+        resolved = {
+          albumTitle: albTitle,
+          artistName: albArtist,
+          coverUrl: img || null,
+          year: null,
+          deezerAlbumId: null,
+          itunesCollectionId: null,
+          recordType: null,
+          trackCount: null,
+        };
+      }
+    }
+  }
+
+  // 4. iTunes Song Search fallback (skipped in bulk imports or if Deezer already confirmed single)
+  if (!resolved && !sawDeezerTrackMatch && !skipItunesFallback) {
     const itunesData = await fetchItunesJson(
       `https://itunes.apple.com/search?term=${encodeURIComponent(`${artist} ${trackTitle}`)}&entity=song&limit=15`,
       fetchImpl
@@ -990,6 +1216,7 @@ export async function ingestListeningHistory({
   includeAllLifetimeAlbums = false,
   job = null,
   apiKey = process.env.LASTFM_API_KEY,
+  listenbrainzToken = process.env.LISTENBRAINZ_TOKEN,
   fetchImpl = fetch,
   database = db,
 }) {
@@ -1092,6 +1319,7 @@ export async function ingestListeningHistory({
       const excludeKey = suspectedSingle ? canonicalAlbumKey(artist, album) : '';
       if (!missingAlbumGroups.has(mKey)) {
         missingAlbumGroups.set(mKey, {
+          mKey,
           artist,
           artistNorm: normalizeMusicText(artist),
           trackTitle,
@@ -1120,59 +1348,238 @@ export async function ingestListeningHistory({
   let resolvedMissingCount = 0;
   let unresolvedMissingCount = 0;
 
+  // Helper for progressive saving during large Phase 1 imports so albums appear in profile live
+  const enableProgressiveFlush = missingAlbumGroups.size >= 150;
+  let progressiveBuffer = [];
+  const progressiveKnownCanon = new Set();
+
+  if (enableProgressiveFlush) {
+    const existingRows = database
+      .prepare(
+        `SELECT a.title, a.artist
+         FROM user_albums ua
+         JOIN albums a ON a.id = ua.album_id
+         WHERE ua.user_id = ?`
+      )
+      .all(userId);
+    for (const r of existingRows) {
+      const ck = canonicalAlbumKey(r.artist, r.title);
+      if (ck) progressiveKnownCanon.add(ck);
+    }
+  }
+
+  const progInsertAlbum = database.prepare(
+    'INSERT OR IGNORE INTO albums (external_id, source, title, artist, year, cover_url) VALUES (?, ?, ?, ?, ?, ?)'
+  );
+  const progGetAlbumByExt = database.prepare('SELECT id FROM albums WHERE external_id = ? AND source = ?');
+  const progInsertUserAlbum = database.prepare(
+    "INSERT OR IGNORE INTO user_albums (user_id, album_id, status, pending_recommendation) VALUES (?, ?, 'partially_listened', 0)"
+  );
+
+  const flushProgressiveBuffer = () => {
+    if (!enableProgressiveFlush || progressiveBuffer.length === 0) return;
+    const batch = progressiveBuffer;
+    progressiveBuffer = [];
+    database.transaction(() => {
+      for (const t of batch) {
+        const cKey = canonicalAlbumKey(t.artist, t.album);
+        if (!cKey || progressiveKnownCanon.has(cKey)) continue;
+        if (
+          isSingleOrNoiseRelease({
+            title: t.album,
+            recordType: t.recordType,
+            trackCount: t.trackCount,
+          })
+        ) {
+          continue;
+        }
+        const extId = `${source}-${cKey}`;
+        progInsertAlbum.run(extId, source, t.album, t.artist, t.year || null, t.coverUrl || null);
+        const albRow = progGetAlbumByExt.get(extId, source);
+        if (albRow) {
+          progInsertUserAlbum.run(userId, albRow.id);
+          progressiveKnownCanon.add(cKey);
+        }
+      }
+    })();
+  };
+
   if (missingAlbumGroups.size > 0) {
+    const skipItunesFallback = missingAlbumGroups.size > 50;
+
     if (job) {
       job.phase = 'resolving';
+      job.phase_started_at = Date.now();
+      job.eta_seconds = null;
       job.resolved_total = missingAlbumGroups.size;
       job.resolved_checked = 0;
       job.message = `Identificando álbumes (${missingAlbumGroups.size} canciones)...`;
     }
 
-    // Group unresolved tracks by artist so Track #1 populates artistTrackIndex
-    // and Tracks #2..N of the same artist resolve in 0 HTTP calls, while running
-    // multiple artists in parallel.
-    const byArtistBuckets = new Map();
-    for (const item of missingAlbumGroups.values()) {
-      if (!byArtistBuckets.has(item.artistNorm)) byArtistBuckets.set(item.artistNorm, []);
-      byArtistBuckets.get(item.artistNorm).push(item);
-    }
-
-    await mapWithConcurrency(byArtistBuckets.values(), SYNC_CONCURRENCY, async (artistItems) => {
-      for (const item of artistItems) {
-        const found = await resolveTrackToAlbum(item.artist, item.trackTitle, {
-          fetchImpl,
-          database,
-          artistTrackIndex,
-          excludeAlbumKeys: item.excludeAlbumKeys,
-        });
-        if (job) {
-          job.resolved_checked += 1;
-          if (job.resolved_checked % 10 === 0 || job.resolved_checked === job.resolved_total) {
-            job.message = `Identificando álbumes (${job.resolved_checked}/${job.resolved_total})...`;
-          }
-        }
-
-        if (found?.albumTitle) {
-          resolvedMissingCount += 1;
-          resolvedTracks.push({
-            artist: found.artistName || item.artist,
-            album: found.albumTitle,
-            trackTitle: item.trackTitle,
-            count: item.count,
-            lastPlayedUts: item.lastPlayedUts,
-            coverUrl: found.coverUrl || null,
-            year: found.year || null,
-            deezerAlbumId: found.deezerAlbumId || null,
-            itunesCollectionId: found.itunesCollectionId || null,
-            recordType: found.recordType || null,
-            trackCount: found.trackCount ?? null,
-          });
-        } else {
-          unresolvedMissingCount += 1;
-          skippedSingles += 1;
+    const pushResolved = (item, found) => {
+      resolvedMissingCount += 1;
+      const entry = {
+        artist: found.artistName || item.artist,
+        album: found.albumTitle,
+        trackTitle: item.trackTitle,
+        count: item.count,
+        lastPlayedUts: item.lastPlayedUts,
+        coverUrl: found.coverUrl || null,
+        year: found.year || null,
+        deezerAlbumId: found.deezerAlbumId || null,
+        itunesCollectionId: found.itunesCollectionId || null,
+        recordType: found.recordType || null,
+        trackCount: found.trackCount ?? null,
+      };
+      resolvedTracks.push(entry);
+      if (enableProgressiveFlush) {
+        progressiveBuffer.push(entry);
+        if (progressiveBuffer.length >= PROGRESSIVE_FLUSH_SIZE) {
+          flushProgressiveBuffer();
         }
       }
-    });
+    };
+
+    // Pass 1A: Zero-HTTP local cache + artistTrackIndex pre-pass
+    const cacheStmt = database.prepare(
+      `SELECT album_title, artist_name, cover_url, year, deezer_album_id, itunes_collection_id, record_type, track_count, updated_at
+       FROM track_album_cache
+       WHERE artist_norm = ? AND track_norm = ?`
+    );
+    const remainingAfterCache = [];
+
+    for (const item of missingAlbumGroups.values()) {
+      const trackNorm = normalizeTrackTitle(item.trackTitle);
+      const indexed = artistTrackIndex.findTrack(item.artist, trackNorm, item.excludeAlbumKeys);
+      if (indexed) {
+        pushResolved(item, {
+          ...indexed,
+          artistName: indexed.artistName === item.artistNorm ? item.artist : indexed.artistName,
+        });
+        if (job) job.resolved_checked += 1;
+        continue;
+      }
+
+      const cached = cacheStmt.get(item.artistNorm, trackNorm);
+      if (cached && Date.now() - (Date.parse(`${cached.updated_at}Z`) || 0) < TRACK_ALBUM_CACHE_TTL_MS) {
+        if (!cached.album_title && (!item.excludeAlbumKeys || item.excludeAlbumKeys.size === 0)) {
+          unresolvedMissingCount += 1;
+          skippedSingles += 1;
+          if (job) job.resolved_checked += 1;
+          continue;
+        }
+        if (cached.album_title) {
+          const cachedKey = canonicalAlbumKey(cached.artist_name || item.artist, cached.album_title);
+          const isExcluded = Boolean(item.excludeAlbumKeys && cachedKey && item.excludeAlbumKeys.has(cachedKey));
+          const isInvalid = isSingleOrNoiseRelease({
+            title: cached.album_title,
+            recordType: cached.record_type,
+            trackCount: cached.track_count,
+          });
+          if (!isExcluded && !isInvalid) {
+            pushResolved(item, {
+              albumTitle: cached.album_title,
+              artistName: cached.artist_name || item.artist,
+              coverUrl: cached.cover_url || null,
+              year: cached.year || null,
+              deezerAlbumId: cached.deezer_album_id || null,
+              itunesCollectionId: cached.itunes_collection_id || null,
+              recordType: cached.record_type || null,
+              trackCount: cached.track_count || null,
+            });
+            if (job) job.resolved_checked += 1;
+            continue;
+          }
+        }
+      }
+
+      remainingAfterCache.push(item);
+    }
+
+    if (job && job.resolved_checked > 0) {
+      job.message = `Identificando álbumes (${job.resolved_checked}/${job.resolved_total})...`;
+      // Reset phase_started_at after instant cache hits so ETA reflects actual network speed
+      job.phase_started_at = Date.now();
+    }
+
+    // Pass 1B: Optional ListenBrainz batch turbo (75 tracks/request)
+    let remainingForDeezer = remainingAfterCache;
+    if (listenbrainzToken && remainingAfterCache.length > 0) {
+      const lbResolved = await resolveBatchWithListenBrainz(remainingAfterCache, {
+        token: listenbrainzToken,
+        fetchImpl,
+        database,
+        job,
+      });
+      if (lbResolved.size > 0) {
+        remainingForDeezer = [];
+        for (const item of remainingAfterCache) {
+          const hit = lbResolved.get(item.mKey);
+          if (hit) {
+            pushResolved(item, hit);
+          } else {
+            remainingForDeezer.push(item);
+          }
+        }
+        flushProgressiveBuffer();
+      }
+    }
+
+    // Pass 1C: Artist-grouped concurrent Deezer + adaptive discography prefetch + Last.fm lane
+    if (remainingForDeezer.length > 0) {
+      const byArtistBuckets = new Map();
+      for (const item of remainingForDeezer) {
+        if (!byArtistBuckets.has(item.artistNorm)) byArtistBuckets.set(item.artistNorm, []);
+        byArtistBuckets.get(item.artistNorm).push(item);
+      }
+
+      const networkStartDone = job ? job.resolved_checked : 0;
+      const networkPhaseStart = Date.now();
+
+      await mapWithConcurrency(byArtistBuckets.values(), SYNC_CONCURRENCY, async (artistItems) => {
+        if (artistItems.length >= 4) {
+          await prefetchDeezerArtistAlbums(artistItems[0].artist, artistItems.length, {
+            fetchImpl,
+            database,
+            artistTrackIndex,
+          });
+        }
+
+        for (const item of artistItems) {
+          const found = await resolveTrackToAlbum(item.artist, item.trackTitle, {
+            fetchImpl,
+            database,
+            artistTrackIndex,
+            excludeAlbumKeys: item.excludeAlbumKeys,
+            apiKey,
+            skipItunesFallback,
+          });
+          if (job) {
+            job.resolved_checked += 1;
+            const netDone = job.resolved_checked - networkStartDone;
+            const netTotal = job.resolved_total - networkStartDone;
+            if (job.resolved_checked % 5 === 0 || job.resolved_checked === job.resolved_total) {
+              const elapsedSec = (Date.now() - networkPhaseStart) / 1000;
+              if (netDone >= 5 && elapsedSec >= 1 && netTotal > netDone) {
+                job.eta_seconds = Math.max(1, Math.round((netTotal - netDone) / (netDone / elapsedSec)));
+              } else if (job.resolved_checked >= job.resolved_total) {
+                job.eta_seconds = 0;
+              }
+              job.message = `Identificando álbumes (${job.resolved_checked}/${job.resolved_total})...`;
+            }
+          }
+
+          if (found?.albumTitle) {
+            pushResolved(item, found);
+          } else {
+            unresolvedMissingCount += 1;
+            skippedSingles += 1;
+          }
+        }
+      });
+
+      flushProgressiveBuffer();
+    }
   }
 
   // Track raw listened titles per canonical album (for single-to-album remapping if needed)
@@ -1274,6 +1681,8 @@ export async function ingestListeningHistory({
   // FASE 2: Tracklists oficiales, portadas, filtrado de singles y clasificación Escuchado vs Parcial
   if (job) {
     job.phase = 'analyzing';
+    job.phase_started_at = Date.now();
+    job.eta_seconds = null;
     job.tracklists_total = collectedAlbums.size;
     job.tracklists_checked = 0;
   }
@@ -1285,7 +1694,8 @@ export async function ingestListeningHistory({
   await mapWithConcurrency(Array.from(collectedAlbums.entries()), SYNC_CONCURRENCY, async ([cKey, item]) => {
     if (job) {
       job.tracklists_checked += 1;
-      if (job.tracklists_checked % 10 === 0 || job.tracklists_checked === job.tracklists_total) {
+      if (job.tracklists_checked % 5 === 0 || job.tracklists_checked === job.tracklists_total) {
+        updateJobEta(job, job.tracklists_checked, job.tracklists_total);
         job.message = `Verificando álbumes (${job.tracklists_checked}/${job.tracklists_total})...`;
       }
     }
@@ -1622,6 +2032,7 @@ export async function ingestListeningHistory({
   if (job) {
     job.status = 'completed';
     job.phase = 'done';
+    job.eta_seconds = 0;
     job.imported = imported;
     job.updated = updated;
     job.partially_listened = partialCount;

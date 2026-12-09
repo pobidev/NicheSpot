@@ -522,3 +522,160 @@ test('marks unknown-tracklist album with <4 distinct tracks as partially_listene
   assert.equal(rows.length, 1);
   assert.equal(rows[0].status, 'partially_listened');
 });
+
+test('uses ListenBrainz batch lookup to resolve multiple tracks in a single HTTP POST', async () => {
+  const userId = createUser('elena');
+  let lbCalls = 0;
+  let trackSearchCalls = 0;
+
+  const mockFetch = async (url, options = {}) => {
+    const u = String(url);
+    if (u.includes('api.listenbrainz.org/1/metadata/lookup')) {
+      lbCalls += 1;
+      assert.equal(options.method, 'POST');
+      assert.equal(options.headers?.Authorization, 'Token lb-secret-token');
+      return {
+        ok: true,
+        status: 200,
+        headers: new Headers({ 'x-ratelimit-remaining': '25' }),
+        json: async () => [
+          { artist_credit_name: 'Tame Impala', recording_name: 'Let It Happen', release_name: 'Currents' },
+          { artist_credit_name: 'Tame Impala', recording_name: 'The Less I Know The Better', release_name: 'Currents' },
+        ],
+      };
+    }
+
+    if (u.includes('api.deezer.com/search/track')) {
+      trackSearchCalls += 1;
+      return { ok: true, json: async () => ({ data: [] }) };
+    }
+
+    if (u.includes('api.deezer.com/search/album') && u.toLowerCase().includes('currents')) {
+      return {
+        ok: true,
+        json: async () => ({
+          data: [{ id: 505, title: 'Currents', record_type: 'album', artist: { name: 'Tame Impala' } }],
+        }),
+      };
+    }
+
+    if (u.endsWith('/album/505')) {
+      return {
+        ok: true,
+        json: async () => ({
+          id: 505,
+          title: 'Currents',
+          record_type: 'album',
+          nb_tracks: 4,
+          release_date: '2015-07-17',
+          artist: { name: 'Tame Impala' },
+          tracks: {
+            data: [
+              { title: 'Let It Happen' },
+              { title: 'Nangs' },
+              { title: 'The Moment' },
+              { title: 'The Less I Know The Better' },
+            ],
+          },
+        }),
+      };
+    }
+
+    return { ok: true, json: async () => ({ results: [], data: [] }) };
+  };
+
+  const summary = await ingestListeningHistory({
+    userId,
+    source: 'ytmusic',
+    mode: 'snapshot',
+    listenbrainzToken: 'lb-secret-token',
+    tracks: [
+      { artist: 'Tame Impala', album: '', track: 'Let It Happen', count: 2, last_played_uts: 1700003000 },
+      { artist: 'Tame Impala', album: '', track: 'The Less I Know The Better', count: 3, last_played_uts: 1700003100 },
+    ],
+    fetchImpl: mockFetch,
+    database: db,
+  });
+
+  assert.equal(lbCalls, 1);
+  assert.equal(trackSearchCalls, 0);
+  assert.equal(summary.imported, 1);
+  assert.equal(summary.partially_listened, 1);
+});
+
+test('prefetches Deezer artist discography when artist has >=4 tracks and fewer albums', async () => {
+  const userId = createUser('david');
+  let trackSearchCalls = 0;
+  let itunesCalls = 0;
+
+  const mockFetch = async (url) => {
+    const u = String(url);
+    if (u.includes('itunes.apple.com')) {
+      itunesCalls += 1;
+      return { ok: true, json: async () => ({ results: [] }) };
+    }
+    if (u.includes('api.deezer.com/search/track')) {
+      trackSearchCalls += 1;
+      return { ok: true, json: async () => ({ data: [] }) };
+    }
+    if (u.includes('api.deezer.com/search/artist') && u.toLowerCase().includes('justice')) {
+      return {
+        ok: true,
+        json: async () => ({ data: [{ id: 777, name: 'Justice' }] }),
+      };
+    }
+    if (u.includes('api.deezer.com/artist/777/albums')) {
+      return {
+        ok: true,
+        json: async () => ({
+          data: [
+            { id: 888, title: 'Cross', record_type: 'album' },
+            { id: 889, title: 'D.A.N.C.E.', record_type: 'single' },
+          ],
+        }),
+      };
+    }
+    if (u.endsWith('/album/888')) {
+      return {
+        ok: true,
+        json: async () => ({
+          id: 888,
+          title: 'Cross',
+          record_type: 'album',
+          nb_tracks: 4,
+          release_date: '2007-06-11',
+          artist: { name: 'Justice' },
+          tracks: {
+            data: [
+              { title: 'Genesis' },
+              { title: 'Let There Be Light' },
+              { title: 'D.A.N.C.E.' },
+              { title: 'Newjack' },
+            ],
+          },
+        }),
+      };
+    }
+    return { ok: true, json: async () => ({ results: [], data: [] }) };
+  };
+
+  const summary = await ingestListeningHistory({
+    userId,
+    source: 'ytmusic',
+    mode: 'snapshot',
+    listenbrainzToken: '',
+    tracks: [
+      { artist: 'Justice', album: '', track: 'Genesis', count: 1, last_played_uts: 1700004000 },
+      { artist: 'Justice', album: '', track: 'Let There Be Light', count: 1, last_played_uts: 1700004010 },
+      { artist: 'Justice', album: '', track: 'D.A.N.C.E.', count: 1, last_played_uts: 1700004020 },
+      { artist: 'Justice', album: '', track: 'Newjack', count: 1, last_played_uts: 1700004030 },
+    ],
+    fetchImpl: mockFetch,
+    database: db,
+  });
+
+  assert.equal(trackSearchCalls, 0);
+  assert.equal(itunesCalls, 0);
+  assert.equal(summary.imported, 1);
+  assert.equal(summary.partially_listened, 0);
+});
