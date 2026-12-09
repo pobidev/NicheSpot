@@ -8,6 +8,7 @@ import { getPushState, subscribeToPush, unsubscribeFromPush } from '../push';
 import AlbumCard, { AlbumCover } from '../components/AlbumCard';
 import AlbumDetail from '../components/AlbumDetail';
 import UserAvatar from '../components/UserAvatar';
+import { formatStars, formatAvgStars } from '../components/StarRating';
 import {
   IconLogout,
   IconEdit,
@@ -29,6 +30,35 @@ import {
 
 const PAGE_SIZE = 24;
 const MAX_FAVORITE_ALBUMS = 10;
+
+function useCountUp(target, durationMs = 450) {
+  const [val, setVal] = useState(0);
+  useEffect(() => {
+    const end = Number(target) || 0;
+    if (end <= 0) {
+      setVal(0);
+      return;
+    }
+    const reduced =
+      typeof window !== 'undefined' &&
+      window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches;
+    if (reduced) {
+      setVal(end);
+      return;
+    }
+    let rafId;
+    const start = performance.now();
+    const tick = (now) => {
+      const t = Math.min(1, (now - start) / durationMs);
+      const eased = 1 - Math.pow(1 - t, 3);
+      setVal(Math.round(end * eased));
+      if (t < 1) rafId = requestAnimationFrame(tick);
+    };
+    rafId = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(rafId);
+  }, [target, durationMs]);
+  return val;
+}
 
 function compressAvatarFile(file) {
   return new Promise((resolve, reject) => {
@@ -70,7 +100,8 @@ export default function Profile() {
 
   const [profile, setProfile] = useState(() => cachedProfile || null);
   const [tab, setTab] = useState('listened'); // 'listened' | 'to_listen'
-  const [sortBy, setSortBy] = useState('recent');
+  const [sortBy, setSortBy] = useState('popularity_desc');
+  const [ratingFilter, setRatingFilter] = useState(null); // null | 1..10
   const [filterQuery, setFilterQuery] = useState('');
   const [page, setPage] = useState(1);
   const [albums, setAlbums] = useState(() => (Array.isArray(cachedAlbums) ? cachedAlbums : []));
@@ -255,29 +286,68 @@ export default function Profile() {
   const listened = useMemo(() => albums.filter((a) => a.status === 'listened'), [albums]);
   const toListen = useMemo(() => albums.filter((a) => a.status === 'to_listen'), [albums]);
 
-  // Estadísticas: Colección total, Artistas únicos y Nota media
+  // Estadísticas: Colección total, Artistas únicos, Nota media (★), Histograma, Top Artistas y Décadas
   const stats = useMemo(() => {
     let ratingSum = 0;
     let ratedCount = 0;
     const artistSet = new Set();
+    const histogram = Array(10).fill(0); // index 0 = 0.5★ (1), index 9 = 5★ (10)
+    const artistCounts = new Map();
+    const decadeCounts = new Map();
 
     for (const a of albums) {
       const hasRating = a.rating != null && Number(a.rating) >= 1 && Number(a.rating) <= 10;
       if (hasRating) {
-        ratingSum += Number(a.rating);
+        const r = Number(a.rating);
+        ratingSum += r;
         ratedCount += 1;
+        if (a.status === 'listened') {
+          histogram[r - 1] += 1;
+        }
       }
       if (a.artist) {
-        artistSet.add(a.artist.trim().toLowerCase());
+        const norm = a.artist.trim().toLowerCase();
+        artistSet.add(norm);
+        if (a.status === 'listened' && norm !== 'various artists') {
+          const prev = artistCounts.get(norm) || { name: a.artist.trim(), count: 0 };
+          prev.count += 1;
+          artistCounts.set(norm, prev);
+        }
+      }
+      if (a.status === 'listened' && a.year) {
+        const yr = parseInt(String(a.year).slice(0, 4), 10);
+        if (yr >= 1950 && yr <= 2030) {
+          const dec = Math.floor(yr / 10) * 10;
+          decadeCounts.set(dec, (decadeCounts.get(dec) || 0) + 1);
+        }
       }
     }
+
+    const topArtists = Array.from(artistCounts.values())
+      .sort((a, b) => b.count - a.count)
+      .slice(0, 5);
+
+    const decades = Array.from(decadeCounts.entries())
+      .map(([decade, count]) => ({ decade, label: `${decade}s`, count }))
+      .sort((a, b) => a.decade - b.decade)
+      .slice(-6);
 
     return {
       totalCollection: albums.length,
       uniqueArtists: artistSet.size,
-      avgRating: ratedCount > 0 ? (ratingSum / ratedCount).toFixed(1) : '—',
+      ratedCount,
+      avgRating: formatAvgStars(ratingSum, ratedCount),
+      histogram,
+      maxHistogram: Math.max(1, ...histogram),
+      topArtists,
+      maxArtistCount: Math.max(1, ...(topArtists.map((a) => a.count))),
+      decades,
+      maxDecadeCount: Math.max(1, ...(decades.map((d) => d.count))),
     };
   }, [albums]);
+
+  const animatedCollection = useCountUp(stats.totalCollection);
+  const animatedArtists = useCountUp(stats.uniqueArtists);
 
   // Resolver Top 10 álbumes favoritos
   const favoriteAlbums = useMemo(() => {
@@ -304,20 +374,27 @@ export default function Profile() {
     const base = tab === 'listened' ? listened : toListen;
 
     const q = filterQuery.trim().toLowerCase();
-    const filtered = q
-      ? base.filter((a) => {
-          const inTitle = a.title?.toLowerCase().includes(q);
-          const inArtist = a.artist?.toLowerCase().includes(q);
-          const inNote = a.note?.toLowerCase().includes(q);
-          const inRecommender = a.recommended_by?.toLowerCase().includes(q);
-          const inTracks =
-            Array.isArray(a.tracks) &&
-            a.tracks.some((t) => t.track_title?.toLowerCase().includes(q));
-          return inTitle || inArtist || inNote || inRecommender || inTracks;
-        })
-      : [...base];
+    const filtered = base.filter((a) => {
+      if (tab === 'listened' && ratingFilter != null && Number(a.rating) !== Number(ratingFilter)) {
+        return false;
+      }
+      if (!q) return true;
+      const inTitle = a.title?.toLowerCase().includes(q);
+      const inArtist = a.artist?.toLowerCase().includes(q);
+      const inNote = a.note?.toLowerCase().includes(q);
+      const inRecommender = a.recommended_by?.toLowerCase().includes(q);
+      const inTracks =
+        Array.isArray(a.tracks) &&
+        a.tracks.some((t) => t.track_title?.toLowerCase().includes(q));
+      return inTitle || inArtist || inNote || inRecommender || inTracks;
+    });
 
     filtered.sort((a, b) => {
+      if (sortBy === 'popularity_desc') {
+        const pA = a.popularity != null ? Number(a.popularity) : -1;
+        const pB = b.popularity != null ? Number(b.popularity) : -1;
+        if (pB !== pA) return pB - pA;
+      }
       if (sortBy === 'artist_asc') {
         const cmp = (a.artist || '').localeCompare(b.artist || '', undefined, {
           sensitivity: 'base',
@@ -338,13 +415,14 @@ export default function Profile() {
     });
 
     return filtered;
-  }, [tab, listened, toListen, filterQuery, sortBy]);
+  }, [tab, listened, toListen, filterQuery, sortBy, ratingFilter]);
 
   const totalPages = Math.ceil(displayed.length / PAGE_SIZE) || 1;
   const paginatedAlbums = displayed.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE);
 
   const handleTabChange = (newTab) => {
     setTab(newTab);
+    if (newTab !== 'listened') setRatingFilter(null);
     setPage(1);
   };
 
@@ -550,96 +628,151 @@ export default function Profile() {
   const lightThemes = themes.filter((t) => t.group === 'light');
   const currentAvatar = profile?.avatar_url || user?.avatar_url || null;
 
+  const heroCovers = useMemo(() => {
+    const source = favoriteAlbums.length > 0 ? favoriteAlbums : listened;
+    return source
+      .map((a) => a.cover_url)
+      .filter(Boolean)
+      .slice(0, 4);
+  }, [favoriteAlbums, listened]);
+
   if (loading) {
     return (
-      <div className="flex justify-center py-16">
-        <IconSpinner className="w-7 h-7 text-primary" />
+      <div className="p-4 space-y-4">
+        <div className="rounded-3xl border border-borderc p-4 space-y-4 bg-card">
+          <div className="flex items-center gap-3">
+            <div className="w-14 h-14 rounded-full skeleton-shimmer" />
+            <div className="space-y-2 flex-1">
+              <div className="h-4 w-36 rounded-lg skeleton-shimmer" />
+              <div className="h-3 w-24 rounded-lg skeleton-shimmer" />
+            </div>
+          </div>
+          <div className="grid grid-cols-3 gap-2.5">
+            {[0, 1, 2].map((i) => (
+              <div key={i} className="h-16 rounded-2xl skeleton-shimmer" />
+            ))}
+          </div>
+        </div>
+        <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+          {[0, 1, 2, 3, 4, 5].map((i) => (
+            <div key={i} className="rounded-xl overflow-hidden border border-borderc/60 bg-card">
+              <div className="aspect-square skeleton-shimmer" />
+              <div className="p-3 space-y-1.5">
+                <div className="h-3 w-4/5 rounded skeleton-shimmer" />
+                <div className="h-2.5 w-1/2 rounded skeleton-shimmer" />
+              </div>
+            </div>
+          ))}
+        </div>
       </div>
     );
   }
 
   return (
-    <div className="p-4 space-y-4">
-      {/* 1. Cabecera del usuario + Tema + Salir */}
-      <div className="flex items-center justify-between gap-2">
-        <div className="flex items-center gap-3 min-w-0">
-          <button
-            type="button"
-            onClick={openAvatarModal}
-            className="relative group flex-shrink-0 rounded-full focus:outline-none"
-            title="Cambiar foto de perfil"
+    <div className="p-4 space-y-4 animate-tab-enter">
+      {/* 1. Cabecera Hero animada con backdrop difuminado de favoritos + KPIs */}
+      <div className="relative overflow-hidden rounded-3xl bg-card border border-borderc/80 p-4 space-y-4 shadow-md">
+        {heroCovers.length > 0 && (
+          <div
+            className="pointer-events-none absolute inset-0 grid grid-cols-2 opacity-25 scale-125 blur-2xl saturate-150"
+            aria-hidden="true"
           >
-            <UserAvatar
-              src={currentAvatar}
-              name={profile?.display_name || user?.display_name}
-              username={profile?.username || user?.username}
-              className="w-12 h-12 text-base"
-            />
-            <span className="absolute -bottom-0.5 -right-0.5 w-5 h-5 rounded-full bg-primary text-white border-2 border-page flex items-center justify-center shadow-xs group-hover:scale-110 transition-transform">
-              <IconEdit className="w-2.5 h-2.5" />
-            </span>
-          </button>
+            {heroCovers.map((url, idx) => (
+              <img key={idx} src={url} alt="" className="w-full h-full object-cover" />
+            ))}
+          </div>
+        )}
+        <div
+          className="pointer-events-none absolute inset-0"
+          aria-hidden="true"
+          style={{
+            background:
+              'linear-gradient(160deg, rgb(var(--bg-card-rgb) / 0.55) 0%, rgb(var(--bg-card-rgb) / 0.88) 55%, rgb(var(--bg-card-rgb) / 0.98) 100%)',
+          }}
+        />
 
-          <div className="min-w-0">
-            <h2 className="text-base font-bold text-main truncate">
-              {profile?.display_name || user?.display_name}
-            </h2>
-            <p className="text-xs text-muted truncate">
-              @{profile?.username || user?.username}
-            </p>
+        <div className="relative z-10 flex items-center justify-between gap-2">
+          <div className="flex items-center gap-3 min-w-0">
+            <button
+              type="button"
+              onClick={openAvatarModal}
+              className="relative group flex-shrink-0 rounded-full focus:outline-none p-0.5 bg-gradient-to-tr from-primary via-primarylight to-primary/40 shadow-md"
+              title="Cambiar foto de perfil"
+            >
+              <div className="rounded-full bg-card p-0.5">
+                <UserAvatar
+                  src={currentAvatar}
+                  name={profile?.display_name || user?.display_name}
+                  username={profile?.username || user?.username}
+                  className="w-12 h-12 text-base"
+                />
+              </div>
+              <span className="absolute -bottom-0.5 -right-0.5 w-5 h-5 rounded-full bg-primary text-white border-2 border-card flex items-center justify-center shadow-xs group-hover:scale-110 transition-transform">
+                <IconEdit className="w-2.5 h-2.5" />
+              </span>
+            </button>
+
+            <div className="min-w-0">
+              <h2 className="text-base font-extrabold text-main truncate tracking-tight">
+                {profile?.display_name || user?.display_name}
+              </h2>
+              <p className="text-xs text-muted truncate">
+                @{profile?.username || user?.username}
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-1.5 flex-shrink-0">
+            <button
+              type="button"
+              onClick={() => setThemeModalOpen(true)}
+              className="px-2.5 py-2 rounded-xl bg-card/80 backdrop-blur-md hover:bg-cardhover border border-borderc text-main text-xs font-semibold transition-colors flex items-center gap-1.5 active:scale-95 shadow-xs"
+              title="Cambiar tema de color"
+            >
+              <span
+                className="w-2.5 h-2.5 rounded-full flex-shrink-0 border border-white/25"
+                style={{ backgroundColor: activeThemeObj?.color }}
+              />
+              <IconPalette className="w-3.5 h-3.5 text-primary" />
+              <span>Tema</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={logout}
+              className="px-2.5 py-2 rounded-xl bg-red-500/10 hover:bg-red-500/20 border border-red-500/30 text-red-400 text-xs font-semibold transition-colors flex items-center gap-1.5 active:scale-95"
+            >
+              <IconLogout className="w-3.5 h-3.5" />
+              <span>Salir</span>
+            </button>
           </div>
         </div>
 
-        <div className="flex items-center gap-1.5 flex-shrink-0">
-          <button
-            type="button"
-            onClick={() => setThemeModalOpen(true)}
-            className="px-2.5 py-2 rounded-xl bg-card hover:bg-cardhover border border-borderc text-main text-xs font-semibold transition-colors flex items-center gap-1.5 active:scale-95 shadow-xs"
-            title="Cambiar tema de color"
-          >
-            <span
-              className="w-2.5 h-2.5 rounded-full flex-shrink-0 border border-white/25"
-              style={{ backgroundColor: activeThemeObj?.color }}
-            />
-            <IconPalette className="w-3.5 h-3.5 text-primary" />
-            <span>Tema</span>
-          </button>
+        {/* 2. Resumen animado de 3 KPIs: Colección, Artistas y Nota media en estrellas */}
+        <div className="relative z-10 grid grid-cols-3 gap-2.5">
+          <div className="bg-inputbg/65 backdrop-blur-md border border-borderc/70 rounded-2xl p-3 text-center shadow-xs hover:border-primary/40 transition-colors">
+            <p className="text-xl font-extrabold text-primarytext leading-tight tabular-nums">
+              {animatedCollection}
+            </p>
+            <p className="text-[11px] font-medium text-muted mt-0.5">Colección</p>
+          </div>
 
-          <button
-            type="button"
-            onClick={logout}
-            className="px-2.5 py-2 rounded-xl bg-red-500/10 hover:bg-red-500/20 border border-red-500/30 text-red-400 text-xs font-semibold transition-colors flex items-center gap-1.5 active:scale-95"
-          >
-            <IconLogout className="w-3.5 h-3.5" />
-            <span>Salir</span>
-          </button>
-        </div>
-      </div>
+          <div className="bg-inputbg/65 backdrop-blur-md border border-borderc/70 rounded-2xl p-3 text-center shadow-xs hover:border-primary/40 transition-colors">
+            <p className="text-xl font-extrabold text-main leading-tight tabular-nums">
+              {animatedArtists}
+            </p>
+            <p className="text-[11px] font-medium text-muted mt-0.5">Artistas</p>
+          </div>
 
-      {/* 2. Resumen limpio de 3 KPIs: Colección, Artistas y Nota media */}
-      <div className="grid grid-cols-3 gap-2.5">
-        <div className="bg-card border border-borderc rounded-2xl p-3 text-center shadow-xs">
-          <p className="text-xl font-extrabold text-primary leading-tight">
-            {stats.totalCollection}
-          </p>
-          <p className="text-[11px] font-medium text-muted mt-0.5">Colección</p>
-        </div>
-
-        <div className="bg-card border border-borderc rounded-2xl p-3 text-center shadow-xs">
-          <p className="text-xl font-extrabold text-main leading-tight">
-            {stats.uniqueArtists}
-          </p>
-          <p className="text-[11px] font-medium text-muted mt-0.5">Artistas</p>
-        </div>
-
-        <div className="bg-card border border-borderc rounded-2xl p-3 text-center shadow-xs">
-          <p className="text-xl font-extrabold text-main leading-tight flex items-center justify-center gap-1">
-            <span>{stats.avgRating}</span>
-            {stats.avgRating !== '—' && (
-              <IconStar className="w-3.5 h-3.5 text-primary fill-current" />
-            )}
-          </p>
-          <p className="text-[11px] font-medium text-muted mt-0.5">Nota media</p>
+          <div className="bg-inputbg/65 backdrop-blur-md border border-borderc/70 rounded-2xl p-3 text-center shadow-xs hover:border-primary/40 transition-colors">
+            <p className="text-xl font-extrabold text-main leading-tight flex items-center justify-center gap-1 tabular-nums">
+              <span>{stats.avgRating}</span>
+              {stats.avgRating !== '—' && (
+                <IconStar className="w-3.5 h-3.5 text-primary fill-current" />
+              )}
+            </p>
+            <p className="text-[11px] font-medium text-muted mt-0.5">Media ★</p>
+          </div>
         </div>
       </div>
 
@@ -742,6 +875,148 @@ export default function Profile() {
           </p>
         )}
       </div>
+
+      {/* 4b. Perfil Musical: Histograma de estrellas (Letterboxd) + Top Artistas y Décadas (Stats.fm) */}
+      {(stats.ratedCount > 0 || stats.topArtists.length > 0) && (
+        <div className="bg-card border border-borderc rounded-2xl p-4 space-y-4 shadow-xs">
+          {stats.ratedCount > 0 && (
+            <div className="space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="text-xs font-bold text-main uppercase tracking-wider flex items-center gap-1.5">
+                  <IconStar className="w-3.5 h-3.5 text-primary fill-current" />
+                  <span>Distribución de estrellas</span>
+                </h3>
+                {ratingFilter != null ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setRatingFilter(null);
+                      setPage(1);
+                    }}
+                    className="text-[11px] font-semibold text-primarytext hover:underline flex items-center gap-1"
+                  >
+                    <span>Filtro: {formatStars(ratingFilter)}★</span>
+                    <IconClose className="w-3 h-3" />
+                  </button>
+                ) : (
+                  <span className="text-[11px] text-muted">
+                    Pulsa una barra para filtrar
+                  </span>
+                )}
+              </div>
+
+              <div className="flex items-end gap-1.5 h-16 pt-2 px-1">
+                {stats.histogram.map((count, idx) => {
+                  const ratingVal = idx + 1;
+                  const pct = count > 0 ? Math.max(14, Math.round((count / stats.maxHistogram) * 100)) : 6;
+                  const active = ratingFilter === ratingVal;
+                  return (
+                    <button
+                      key={ratingVal}
+                      type="button"
+                      disabled={count === 0}
+                      onClick={() => {
+                        setTab('listened');
+                        setRatingFilter((prev) => (prev === ratingVal ? null : ratingVal));
+                        setPage(1);
+                      }}
+                      title={`${formatStars(ratingVal)}★ — ${count} ${count === 1 ? 'álbum' : 'álbumes'}`}
+                      className="flex-1 h-full flex flex-col items-center justify-end gap-1 group disabled:cursor-default"
+                    >
+                      <div
+                        className={`w-full rounded-t-md transition-all duration-300 ${
+                          active
+                            ? 'bg-primary ring-2 ring-primarylight/70'
+                            : count > 0
+                            ? 'bg-primary/55 group-hover:bg-primary'
+                            : 'bg-borderc/40'
+                        }`}
+                        style={{ height: `${pct}%` }}
+                      />
+                    </button>
+                  );
+                })}
+              </div>
+              <div className="flex items-center justify-between text-[10px] text-muted px-0.5 tabular-nums">
+                <span>0.5★</span>
+                <span>2.5★</span>
+                <span>5★</span>
+              </div>
+            </div>
+          )}
+
+          {(stats.topArtists.length > 0 || stats.decades.length > 0) && (
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-2 border-t border-borderc/60">
+              {stats.topArtists.length > 0 && (
+                <div className="space-y-2">
+                  <p className="text-[11px] font-bold text-muted uppercase tracking-wider">
+                    Top Artistas
+                  </p>
+                  <div className="space-y-1.5">
+                    {stats.topArtists.map((art, i) => {
+                      const pct = Math.max(15, Math.round((art.count / stats.maxArtistCount) * 100));
+                      return (
+                        <button
+                          key={art.name}
+                          type="button"
+                          onClick={() => {
+                            setTab('listened');
+                            setFilterQuery(art.name);
+                            setPage(1);
+                          }}
+                          className="w-full text-left group space-y-0.5"
+                        >
+                          <div className="flex items-center justify-between text-[11px] gap-2">
+                            <span className="font-medium text-main group-hover:text-primarytext truncate transition-colors">
+                              {i + 1}. {art.name}
+                            </span>
+                            <span className="text-muted tabular-nums flex-shrink-0">
+                              {art.count}
+                            </span>
+                          </div>
+                          <div className="h-1.5 w-full rounded-full bg-inputbg overflow-hidden">
+                            <div
+                              className="h-full rounded-full bg-gradient-to-r from-primary to-primarylight animate-bar-grow-x"
+                              style={{ width: `${pct}%`, animationDelay: `${i * 50}ms` }}
+                            />
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              {stats.decades.length > 0 && (
+                <div className="space-y-2">
+                  <p className="text-[11px] font-bold text-muted uppercase tracking-wider">
+                    Por Década
+                  </p>
+                  <div className="space-y-1.5">
+                    {stats.decades.map((dec, i) => {
+                      const pct = Math.max(12, Math.round((dec.count / stats.maxDecadeCount) * 100));
+                      return (
+                        <div key={dec.decade} className="space-y-0.5">
+                          <div className="flex items-center justify-between text-[11px]">
+                            <span className="font-medium text-main tabular-nums">{dec.label}</span>
+                            <span className="text-muted tabular-nums">{dec.count}</span>
+                          </div>
+                          <div className="h-1.5 w-full rounded-full bg-inputbg overflow-hidden">
+                            <div
+                              className="h-full rounded-full bg-primary/75 animate-bar-grow-x"
+                              style={{ width: `${pct}%`, animationDelay: `${i * 50}ms` }}
+                            />
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      )}
 
       {/* 5. Sincronizar historial (Spotify, YT Music, Apple Music, Last.fm) */}
       <div className="bg-card border border-borderc rounded-2xl p-4 space-y-2.5 shadow-xs">
@@ -967,31 +1242,48 @@ export default function Profile() {
           }}
           className="bg-inputbg border border-borderc rounded-xl px-2.5 py-2 text-xs text-main focus:outline-none focus:border-primary"
         >
+          <option value="popularity_desc">Popularidad</option>
           <option value="recent">Recientes</option>
+          <option value="rating_desc">Mayor nota</option>
           <option value="artist_asc">Artista (A-Z)</option>
           <option value="title_asc">Álbum (A-Z)</option>
-          <option value="rating_desc">Mayor nota</option>
         </select>
       </div>
+
+      {ratingFilter != null && tab === 'listened' && (
+        <div className="flex items-center justify-between px-3 py-2 rounded-xl bg-primarysubtle border border-primary/30 text-xs">
+          <span className="text-primarytext font-semibold">
+            Mostrando álbumes con {formatStars(ratingFilter)}★ ({displayed.length})
+          </span>
+          <button
+            type="button"
+            onClick={() => {
+              setRatingFilter(null);
+              setPage(1);
+            }}
+            className="text-primarytext hover:underline font-bold"
+          >
+            Quitar filtro
+          </button>
+        </div>
+      )}
 
       {/* Cuadrícula paginada de álbumes */}
       {paginatedAlbums.length > 0 ? (
         <div className="space-y-4">
           <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
-            {paginatedAlbums.map((album) => (
-              <div key={album.user_album_id || album.id} className="relative">
+            {paginatedAlbums.map((album, idx) => (
+              <div
+                key={album.user_album_id || album.id}
+                className="relative animate-stagger-item"
+                style={{ '--stagger-i': Math.min(idx, 12) }}
+              >
                 <AlbumCard
                   album={album}
                   onClick={() => setSelectedAlbum(album)}
                 />
-                {album.rating != null && (
-                  <span className="absolute top-2 right-2 px-1.5 py-0.5 rounded-md bg-black/80 text-white text-[10px] font-bold flex items-center gap-0.5 pointer-events-none">
-                    <IconStar className="w-2.5 h-2.5 text-primary fill-current" />
-                    <span>{album.rating}</span>
-                  </span>
-                )}
                 {album.recommended_by && (
-                  <span className="absolute top-2 left-2 max-w-[72%] px-1.5 py-0.5 rounded-md bg-black/80 text-primary text-[10px] font-bold truncate inline-flex items-center gap-1 pointer-events-none">
+                  <span className="absolute top-1.5 right-1.5 max-w-[65%] px-1.5 py-0.5 rounded-md bg-black/80 backdrop-blur-md text-primarylight text-[10px] font-bold truncate inline-flex items-center gap-1 pointer-events-none border border-white/10">
                     <IconHeart className="w-2.5 h-2.5 fill-current flex-shrink-0" />
                     <span className="truncate">{album.recommended_by}</span>
                   </span>

@@ -3,6 +3,7 @@ import * as api from '../api';
 import AlbumCard, { AlbumCover } from '../components/AlbumCard';
 import AlbumDetail from '../components/AlbumDetail';
 import UserAvatar from '../components/UserAvatar';
+import { formatStars } from '../components/StarRating';
 import {
   IconSearch,
   IconMusic,
@@ -29,6 +30,26 @@ function normalizeKey(artist, title) {
   return `${String(artist || '').trim().toLowerCase()}:::${String(title || '').trim().toLowerCase()}`;
 }
 
+const DISCOVER_CATEGORIES = [
+  { id: 'all', label: 'Todos' },
+  { id: 'similar', label: 'Similares' },
+  { id: 'same_artist', label: 'Tus artistas' },
+  { id: 'friend', label: 'Amigos' },
+  { id: 'hidden_gem', label: 'Joyas ocultas' },
+];
+
+const DISMISSED_STORAGE_KEY = 'nichospot_dismissed_discover';
+
+function readDismissedKeys() {
+  try {
+    const raw = sessionStorage.getItem(DISMISSED_STORAGE_KEY);
+    const arr = raw ? JSON.parse(raw) : [];
+    return new Set(Array.isArray(arr) ? arr : []);
+  } catch {
+    return new Set();
+  }
+}
+
 export default function Search() {
   const [searchType, setSearchType] = useState('artist');
   const [query, setQuery] = useState('');
@@ -46,11 +67,15 @@ export default function Search() {
   const [discoverBasedOn, setDiscoverBasedOn] = useState(() => cachedDiscover?.based_on_count ?? null);
   const [discoverLoading, setDiscoverLoading] = useState(() => cachedDiscover === undefined);
   const [discoverRefreshing, setDiscoverRefreshing] = useState(false);
+  const [discoverCategory, setDiscoverCategory] = useState('all');
+  const [discoverVisibleCount, setDiscoverVisibleCount] = useState(12);
+  const [dismissedKeys, setDismissedKeys] = useState(() => readDismissedKeys());
   const [userAlbums, setUserAlbums] = useState(() => {
     const cached = api.peekCache('/api/albums/user-albums');
     return Array.isArray(cached) ? cached : [];
   });
   const [selectedAlbum, setSelectedAlbum] = useState(null);
+  const [selectedInitialMode, setSelectedInitialMode] = useState(null);
   const [friends, setFriends] = useState(() => {
     const cached = api.peekCache('/api/friends');
     return Array.isArray(cached) ? cached : [];
@@ -107,6 +132,9 @@ export default function Search() {
       .then((data) => {
         setDiscover(Array.isArray(data?.results) ? data.results : []);
         setDiscoverBasedOn(data?.based_on_count ?? 0);
+        if (refresh) {
+          setDiscoverVisibleCount(12);
+        }
       })
       .catch(() => {
         if (!refresh) setDiscover([]);
@@ -248,6 +276,7 @@ export default function Search() {
             artist: selectedAlbum.artist,
             year: selectedAlbum.year,
             cover_url: selectedAlbum.cover_url,
+            popularity: selectedAlbum.popularity ?? null,
           })
         ).id;
 
@@ -271,6 +300,7 @@ export default function Search() {
         artist: selectedAlbum.artist,
         year: selectedAlbum.year,
         cover_url: selectedAlbum.cover_url,
+        popularity: selectedAlbum.popularity ?? null,
       });
 
       await api.addUserAlbum({
@@ -291,6 +321,73 @@ export default function Search() {
     await api.deleteUserAlbum(uaId);
     refreshLibrary();
   };
+
+  const handleQuickToListen = async (album) => {
+    try {
+      const existingUa = findExistingUserAlbum(album);
+      if (existingUa?.status) return;
+      const cached = await api.addAlbum({
+        external_id: album.external_id || album.id?.toString(),
+        source: album.source || 'musicbrainz',
+        title: album.title,
+        artist: album.artist,
+        year: album.year,
+        cover_url: album.cover_url,
+        popularity: album.popularity ?? null,
+      });
+      await api.addUserAlbum({
+        album_id: cached.id,
+        status: 'to_listen',
+        rating: null,
+        note: '',
+      });
+      refreshLibrary();
+    } catch {
+      // Fallback: open detail modal if quick action fails
+      setSelectedInitialMode(null);
+      setSelectedAlbum(album);
+    }
+  };
+
+  const handleQuickRate = (album) => {
+    setSelectedInitialMode('listened');
+    setSelectedAlbum(album);
+  };
+
+  const handleDismissDiscover = (item) => {
+    const k = normalizeKey(item.artist, item.title);
+    setDismissedKeys((prev) => {
+      const next = new Set(prev);
+      next.add(k);
+      try {
+        sessionStorage.setItem(DISMISSED_STORAGE_KEY, JSON.stringify(Array.from(next).slice(-100)));
+      } catch {
+        // ignore storage quota errors
+      }
+      return next;
+    });
+  };
+
+  const availableDiscover = useMemo(() => {
+    return discover.filter((item) => !dismissedKeys.has(normalizeKey(item.artist, item.title)));
+  }, [discover, dismissedKeys]);
+
+  const discoverCategoryCounts = useMemo(() => {
+    const counts = { all: availableDiscover.length, similar: 0, same_artist: 0, friend: 0, hidden_gem: 0 };
+    for (const item of availableDiscover) {
+      const cat = item.category || 'similar';
+      if (counts[cat] !== undefined) counts[cat] += 1;
+      else counts.similar += 1;
+    }
+    return counts;
+  }, [availableDiscover]);
+
+  const filteredDiscover = useMemo(() => {
+    if (discoverCategory === 'all') return availableDiscover;
+    return availableDiscover.filter((item) => (item.category || 'similar') === discoverCategory);
+  }, [availableDiscover, discoverCategory]);
+
+  const visibleDiscover = filteredDiscover.slice(0, discoverVisibleCount);
 
   const selectedUserAlbum = selectedAlbum ? findExistingUserAlbum(selectedAlbum) : null;
 
@@ -428,8 +525,16 @@ export default function Search() {
                         style={{ '--stagger-i': Math.min(i, 10) }}
                       >
                         <AlbumCard
-                          album={album}
-                          onClick={() => setSelectedAlbum(album)}
+                          album={matchedUa ? { ...album, rating: matchedUa.rating } : album}
+                          onClick={() => {
+                            setSelectedInitialMode(null);
+                            setSelectedAlbum(album);
+                          }}
+                          quickActions={{
+                            status: matchedUa?.status,
+                            onToListen: handleQuickToListen,
+                            onRate: handleQuickRate,
+                          }}
                         />
                         {matchedUa?.status && (
                           <span
@@ -516,55 +621,117 @@ export default function Search() {
                 </div>
 
                 {discoverLoading ? (
-                  <div className="flex gap-2.5 overflow-x-auto pb-1">
-                    {SKELETON_FEED.map((i) => (
+                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+                    {[0, 1, 2, 3, 4, 5].map((i) => (
                       <div
                         key={i}
-                        className="w-36 flex-shrink-0 bg-card border border-borderc/60 rounded-xl overflow-hidden shadow-sm"
+                        className="bg-card border border-borderc/60 rounded-xl overflow-hidden shadow-sm"
                       >
-                        <div className="relative aspect-square w-full bg-inputbg overflow-hidden cover-shimmer" />
+                        <div className="aspect-square w-full skeleton-shimmer" />
                         <div className="p-2.5 space-y-1.5">
-                          <div className="h-3 w-4/5 rounded bg-inputbg" />
-                          <div className="h-2.5 w-1/2 rounded bg-inputbg" />
+                          <div className="h-3 w-4/5 rounded skeleton-shimmer" />
+                          <div className="h-2.5 w-1/2 rounded skeleton-shimmer" />
                         </div>
                       </div>
                     ))}
                   </div>
-                ) : discover.length > 0 ? (
-                  <div className="flex gap-2.5 overflow-x-auto pb-1 snap-x">
-                    {discover.map((item, i) => (
-                      <button
-                        key={`${item.external_id || item.title}-${i}`}
-                        type="button"
-                        onClick={() => setSelectedAlbum(item)}
-                        className="group w-36 flex-shrink-0 snap-start text-left bg-card hover:bg-cardhover border border-borderc hover:border-primary/70 rounded-xl overflow-hidden shadow-sm transition-all active:scale-[0.98]"
-                      >
-                        <div className="relative aspect-square w-full bg-inputbg overflow-hidden">
-                          <AlbumCover
-                            src={item.cover_url}
-                            alt={item.title}
-                            className="w-full h-full"
-                            imgClassName="group-hover:scale-105"
-                          />
-                          {item.year && (
-                            <span className="absolute bottom-1.5 right-1.5 px-1.5 py-0.5 rounded-md bg-black/75 text-white text-[10px] font-bold">
-                              {item.year}
+                ) : availableDiscover.length > 0 ? (
+                  <div className="space-y-3">
+                    {/* Chips de categoría instantáneos sin recargar */}
+                    <div className="flex items-center gap-1.5 overflow-x-auto pb-1 no-scrollbar">
+                      {DISCOVER_CATEGORIES.filter(
+                        (c) => c.id === 'all' || discoverCategoryCounts[c.id] > 0
+                      ).map((cat) => {
+                        const active = discoverCategory === cat.id;
+                        const count = discoverCategoryCounts[cat.id] || 0;
+                        return (
+                          <button
+                            key={cat.id}
+                            type="button"
+                            onClick={() => {
+                              setDiscoverCategory(cat.id);
+                              setDiscoverVisibleCount(12);
+                            }}
+                            className={`px-2.5 py-1 rounded-full text-[11px] font-semibold flex items-center gap-1 flex-shrink-0 border transition-all active:scale-95 ${
+                              active
+                                ? 'bg-primary text-onprimary border-primary shadow-xs'
+                                : 'bg-card hover:bg-cardhover text-muted hover:text-main border-borderc'
+                            }`}
+                          >
+                            <span>{cat.label}</span>
+                            <span
+                              className={`text-[10px] tabular-nums ${
+                                active ? 'opacity-85' : 'text-muted/80'
+                              }`}
+                            >
+                              {count}
                             </span>
-                          )}
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    {visibleDiscover.length > 0 ? (
+                      <>
+                        <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+                          {visibleDiscover.map((item, i) => {
+                            const matchedUa = findExistingUserAlbum(item);
+                            return (
+                              <div
+                                key={`${item.external_id || item.title}-${i}`}
+                                style={{ '--stagger-i': Math.min(i, 10) }}
+                                className="relative animate-stagger-item group/rec flex flex-col"
+                              >
+                                <AlbumCard
+                                  album={matchedUa ? { ...item, rating: matchedUa.rating } : item}
+                                  onClick={() => {
+                                    setSelectedInitialMode(null);
+                                    setSelectedAlbum(item);
+                                  }}
+                                  quickActions={{
+                                    status: matchedUa?.status,
+                                    onToListen: handleQuickToListen,
+                                    onRate: handleQuickRate,
+                                  }}
+                                />
+                                {/* Botón descartar recomendación instantáneamente */}
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    handleDismissDiscover(item);
+                                  }}
+                                  title="Descartar recomendación"
+                                  aria-label="Descartar recomendación"
+                                  className="absolute top-1.5 right-1.5 z-10 w-6 h-6 rounded-full bg-black/70 hover:bg-black/90 text-white/80 hover:text-white backdrop-blur-md border border-white/15 flex items-center justify-center opacity-85 sm:opacity-0 sm:group-hover/rec:opacity-100 transition-opacity active:scale-90"
+                                >
+                                  <IconClose className="w-3 h-3" />
+                                </button>
+                                {item.reason && (
+                                  <p className="mt-1 px-1.5 py-0.5 text-[10px] font-medium text-primarytext bg-primarysubtle/70 border border-primary/20 rounded-md truncate">
+                                    {item.reason}
+                                  </p>
+                                )}
+                              </div>
+                            );
+                          })}
                         </div>
-                        <div className="p-2.5 space-y-1">
-                          <p className="text-xs font-semibold text-main truncate group-hover:text-primarytext transition-colors">
-                            {item.title}
-                          </p>
-                          <p className="text-[11px] text-muted truncate">{item.artist}</p>
-                          {item.reason && (
-                            <p className="text-[10px] font-medium text-primarytext bg-primarysubtle/70 border border-primary/20 rounded-md px-1.5 py-0.5 truncate">
-                              {item.reason}
-                            </p>
-                          )}
-                        </div>
-                      </button>
-                    ))}
+
+                        {filteredDiscover.length > discoverVisibleCount && (
+                          <button
+                            type="button"
+                            onClick={() => setDiscoverVisibleCount((c) => c + 12)}
+                            className="w-full py-2 rounded-xl bg-card hover:bg-cardhover border border-borderc text-xs font-semibold text-main transition-colors active:scale-[0.99]"
+                          >
+                            Ver más ({filteredDiscover.length - discoverVisibleCount} más disponibles)
+                          </button>
+                        )}
+                      </>
+                    ) : (
+                      <div className="p-3.5 rounded-xl bg-card border border-borderc text-xs text-muted text-center">
+                        No quedan discos en esta categoría. Prueba otro filtro o pulsa Actualizar.
+                      </div>
+                    )}
                   </div>
                 ) : (
                   <div className="p-3.5 rounded-xl bg-card border border-borderc text-xs text-muted text-center">
@@ -628,7 +795,7 @@ export default function Search() {
                               <IconCheck className="w-3 h-3 inline" />
                               <span>Escuchado</span>
                               {item.rating != null && (
-                                <span className="text-primarytext font-bold">({item.rating}/10)</span>
+                                <span className="text-primarytext font-bold">({formatStars(item.rating)}★)</span>
                               )}
                             </span>
                           ) : (
@@ -659,11 +826,15 @@ export default function Search() {
       {selectedAlbum && (
         <AlbumDetail
           album={selectedAlbum}
-          onClose={() => setSelectedAlbum(null)}
+          onClose={() => {
+            setSelectedAlbum(null);
+            setSelectedInitialMode(null);
+          }}
           friends={friends}
           onAction={handleAlbumAction}
           onDelete={selectedUserAlbum ? handleDeleteUserAlbum : undefined}
           userAlbum={selectedUserAlbum}
+          initialMode={selectedInitialMode}
         />
       )}
     </div>

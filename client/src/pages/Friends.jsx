@@ -6,6 +6,7 @@ import * as api from '../api';
 import AlbumCard, { AlbumCover } from '../components/AlbumCard';
 import AlbumDetail from '../components/AlbumDetail';
 import UserAvatar from '../components/UserAvatar';
+import { formatStars, formatAvgStars } from '../components/StarRating';
 import {
   IconArrowLeft,
   IconArrowRight,
@@ -117,7 +118,7 @@ function FriendDetail({ friendId }) {
     return {
       listened,
       to_listen,
-      avgRating: ratedCount > 0 ? (ratingSum / ratedCount).toFixed(1) : '—',
+      avgRating: formatAvgStars(ratingSum, ratedCount),
       uniqueArtists: artists.size,
     };
   }, [albums]);
@@ -408,9 +409,9 @@ function FriendDetail({ friendId }) {
                 rightContent={
                   <div className="flex items-center gap-1.5 flex-shrink-0">
                     {a.status !== 'to_listen' && a.rating != null && (
-                      <span className="text-xs font-bold text-primary bg-primarysubtle border border-primary px-2 py-0.5 rounded-md flex items-center gap-1">
+                      <span className="text-xs font-bold text-primarytext bg-primarysubtle border border-primary/40 px-2 py-0.5 rounded-md flex items-center gap-1 tabular-nums">
                         <IconStar className="w-3 h-3 fill-current" />
-                        <span>{a.rating}/10</span>
+                        <span>{formatStars(a.rating)}</span>
                       </span>
                     )}
                   </div>
@@ -743,13 +744,26 @@ export default function Friends() {
   if (id) return <FriendDetail friendId={id} />;
   if (loading)
     return (
-      <div className="flex justify-center py-16">
-        <IconSpinner className="w-7 h-7 text-primary" />
+      <div className="p-4 space-y-4">
+        <div className="h-4 w-32 rounded skeleton-shimmer" />
+        {[0, 1, 2, 3].map((i) => (
+          <div
+            key={i}
+            className="bg-card border border-borderc rounded-xl p-3.5 flex items-center gap-3"
+          >
+            <div className="w-10 h-10 rounded-full skeleton-shimmer flex-shrink-0" />
+            <div className="flex-1 space-y-2">
+              <div className="h-3.5 w-1/3 rounded skeleton-shimmer" />
+              <div className="h-2.5 w-1/2 rounded skeleton-shimmer" />
+              <div className="h-1.5 w-full rounded-full skeleton-shimmer" />
+            </div>
+          </div>
+        ))}
       </div>
     );
 
   return (
-    <div className="p-4 space-y-6">
+    <div className="p-4 space-y-6 animate-tab-enter">
       {recNotifications.length > 0 && (
         <section className="space-y-2.5">
           <div className="flex items-center justify-between">
@@ -783,7 +797,7 @@ export default function Friends() {
                   </p>
                   <p className="text-[11px] text-muted truncate">
                     {notif.artist}
-                    {notif.rating != null ? ` · Nota: ${notif.rating}/10` : ''}
+                    {notif.rating != null ? ` · ${formatStars(notif.rating)}★` : ''}
                   </p>
                   {notif.note && (
                     <p className="text-[11px] text-main/80 italic truncate mt-0.5">
@@ -912,30 +926,74 @@ export default function Friends() {
           Mis amigos ({friends.length})
         </h3>
         {friends.length > 0 ? (
-          friends.map((friend) => (
-            <div
-              key={friend.id}
-              onClick={() => navigate(`/friends/${friend.id}`)}
-              className="bg-card hover:bg-cardhover border border-borderc rounded-xl p-3 flex items-center justify-between cursor-pointer"
-            >
-              <div className="flex items-center gap-3 min-w-0">
-                <UserAvatar
-                  src={friend.avatar_url}
-                  name={friend.display_name}
-                  username={friend.username}
-                  className="w-10 h-10 text-xs"
-                />
-                <div className="min-w-0">
-                  <p className="font-semibold text-xs text-main truncate">{friend.display_name}</p>
-                  <p className="text-[11px] text-muted truncate">@{friend.username}</p>
+          friends.map((friend, idx) => {
+            const affinity = Number(friend.affinity_score || 0);
+            const commonCount = Number(friend.common_albums_count || 0);
+            const affinityLabel =
+              affinity >= 75
+                ? 'Alma gemela'
+                : affinity >= 50
+                ? 'Muy alta'
+                : affinity >= 25
+                ? 'Alta'
+                : affinity > 0
+                ? 'En común'
+                : 'Por descubrir';
+
+            return (
+              <div
+                key={friend.id}
+                onClick={() => navigate(`/friends/${friend.id}`)}
+                style={{ '--stagger-i': Math.min(idx, 10) }}
+                className="animate-stagger-item bg-card hover:bg-cardhover border border-borderc hover:border-primary/50 rounded-2xl p-3.5 space-y-2.5 cursor-pointer transition-all duration-200 shadow-sm hover:shadow-md active:scale-[0.99]"
+              >
+                <div className="flex items-center justify-between gap-3">
+                  <div className="flex items-center gap-3 min-w-0">
+                    <UserAvatar
+                      src={friend.avatar_url}
+                      name={friend.display_name}
+                      username={friend.username}
+                      className="w-10 h-10 text-xs"
+                    />
+                    <div className="min-w-0">
+                      <p className="font-semibold text-xs text-main truncate">
+                        {friend.display_name}
+                      </p>
+                      <p className="text-[11px] text-muted truncate">
+                        @{friend.username}
+                        {commonCount > 0 && (
+                          <span className="text-primarytext font-medium">
+                            {' · '}
+                            {commonCount} {commonCount === 1 ? 'álbum en común' : 'álbumes en común'}
+                          </span>
+                        )}
+                      </p>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-1 text-primarytext text-xs font-semibold flex-shrink-0">
+                    <span>Ver lista</span>
+                    <IconArrowRight className="w-3.5 h-3.5" />
+                  </div>
+                </div>
+
+                {/* Barra de afinidad musical estilo Last.fm / Spotify Blend */}
+                <div className="space-y-1">
+                  <div className="flex items-center justify-between text-[10px]">
+                    <span className="text-muted font-medium">
+                      Afinidad musical · <strong className="text-main">{affinityLabel}</strong>
+                    </span>
+                    <span className="font-bold text-primarytext tabular-nums">{affinity}%</span>
+                  </div>
+                  <div className="h-1.5 w-full rounded-full bg-inputbg overflow-hidden">
+                    <div
+                      className="h-full rounded-full bg-gradient-to-r from-primary to-primarylight animate-bar-grow-x"
+                      style={{ width: `${Math.max(affinity > 0 ? 6 : 0, affinity)}%` }}
+                    />
+                  </div>
                 </div>
               </div>
-              <div className="flex items-center gap-1 text-primary text-xs font-semibold">
-                <span>Ver lista</span>
-                <IconArrowRight className="w-3.5 h-3.5" />
-              </div>
-            </div>
-          ))
+            );
+          })
         ) : (
           <div className="text-center py-6 bg-card border border-borderc rounded-2xl px-4 flex flex-col items-center">
             <IconUsers className="w-6 h-6 text-muted mb-1.5" />

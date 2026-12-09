@@ -1,6 +1,7 @@
 import { useState, useEffect } from 'react';
 import { createPortal } from 'react-dom';
 import { AlbumCover } from './AlbumCard';
+import { StarRatingInput, StarRatingDisplay } from './StarRating';
 import {
   IconClose,
   IconMusic,
@@ -22,6 +23,7 @@ export default function AlbumDetail({
   userAlbum,
   recommenderName = null,
   friendContext = null,
+  initialMode = null,
 }) {
   const effectiveUserAlbum = userAlbum || (!friendContext && album?.status ? album : null);
   const isPendingRec = Boolean(effectiveUserAlbum?.pending_recommendation === 1);
@@ -33,7 +35,7 @@ export default function AlbumDetail({
     effectiveUserAlbum?.recommended_by_username ||
     null;
 
-  const [mode, setMode] = useState(null); // null | 'listened' | 'to_listen_note' | 'recommend'
+  const [mode, setMode] = useState(initialMode); // null | 'listened' | 'to_listen_note' | 'recommend'
   const [rating, setRating] = useState(effectiveUserAlbum?.rating ?? null);
   const [note, setNote] = useState(effectiveUserAlbum?.note || '');
   const [selectedFriend, setSelectedFriend] = useState('');
@@ -145,43 +147,7 @@ export default function AlbumDetail({
 
   const renderRatingAndNoteFields = () => (
     <>
-      <div>
-        <div className="flex items-center justify-between mb-1.5">
-          <label className="text-xs font-medium text-muted">
-            Puntuación (opcional, 1 al 10)
-          </label>
-          <button
-            type="button"
-            onClick={() => setRating(null)}
-            className={`text-[11px] font-semibold flex items-center gap-1 transition-colors ${
-              rating == null ? 'text-primary' : 'text-muted hover:text-main'
-            }`}
-          >
-            <IconStar className="w-3 h-3" />
-            <span>{rating == null ? 'Sin puntuar' : 'Quitar nota'}</span>
-          </button>
-        </div>
-
-        <div className="grid grid-cols-10 gap-1">
-          {[1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map((num) => {
-            const active = Number(rating) === num;
-            return (
-              <button
-                key={num}
-                type="button"
-                onClick={() => setRating(active ? null : num)}
-                className={`py-2 rounded-lg text-xs font-bold border transition-all active:scale-95 ${
-                  active
-                    ? 'bg-primary text-white border-primary shadow-xs'
-                    : 'bg-inputbg border-borderc text-muted hover:text-main hover:border-primary/50'
-                }`}
-              >
-                {num}
-              </button>
-            );
-          })}
-        </div>
-      </div>
+      <StarRatingInput value={rating} onChange={setRating} />
 
       <div>
         <label className="text-xs font-medium text-muted block mb-1.5">
@@ -201,39 +167,61 @@ export default function AlbumDetail({
   const modalContent = (
     <div
       onClick={handleBackdrop}
-      className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm"
+      className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm animate-backdrop-in"
     >
-      <div className="relative bg-card border border-borderc rounded-2xl w-full max-w-md max-h-[88dvh] overflow-y-auto p-5 space-y-4 shadow-2xl">
-        {/* Botón cerrar */}
-        <button
-          type="button"
-          onClick={onClose}
-          className="absolute top-3.5 right-3.5 w-8 h-8 rounded-full bg-inputbg hover:bg-cardhover text-muted hover:text-main flex items-center justify-center transition-colors"
-          aria-label="Cerrar"
-        >
-          <IconClose className="w-4 h-4" />
-        </button>
-
-        {/* Cabecera del álbum */}
-        <div className="flex flex-col items-center text-center pt-1">
-          <AlbumCover
-            src={album.cover_url}
-            alt={album.title}
-            className="w-32 h-32 rounded-2xl shadow-lg mb-3 border border-borderc"
-            iconSize="w-9 h-9"
-          />
-          <h2 className="text-base font-bold text-main leading-snug px-4">{album.title}</h2>
-          <p className="text-xs text-muted mt-0.5">
-            {album.artist}
-            {album.year ? ` · ${album.year}` : ''}
-          </p>
-          {album.matched_track && (
-            <div className="mt-2 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-primarysubtle border border-primary/30 text-primary text-[11px] font-medium">
-              <IconMusic className="w-3 h-3" />
-              <span>Canción: {album.matched_track}</span>
+      <div className="relative bg-card border border-borderc rounded-2xl w-full max-w-md max-h-[88dvh] overflow-y-auto shadow-2xl animate-modal-in">
+        {/* Cabecera inmersiva estilo Apple Music con backdrop difuminado */}
+        <div className="relative overflow-hidden px-5 pt-6 pb-4">
+          {album.cover_url && (
+            <div className="pointer-events-none absolute inset-0 overflow-hidden" aria-hidden="true">
+              <img
+                src={album.cover_url}
+                alt=""
+                className="w-full h-full object-cover scale-125 blur-2xl opacity-30 saturate-150"
+              />
+              <div
+                className="absolute inset-0"
+                style={{
+                  background:
+                    'linear-gradient(to bottom, rgb(var(--bg-card-rgb) / 0.25) 0%, rgb(var(--bg-card-rgb) / 0.85) 75%, rgb(var(--bg-card-rgb) / 1) 100%)',
+                }}
+              />
             </div>
           )}
+
+          {/* Botón cerrar */}
+          <button
+            type="button"
+            onClick={onClose}
+            className="absolute top-3.5 right-3.5 z-10 w-8 h-8 rounded-full bg-card/80 backdrop-blur-md hover:bg-cardhover border border-borderc/60 text-muted hover:text-main flex items-center justify-center transition-colors"
+            aria-label="Cerrar"
+          >
+            <IconClose className="w-4 h-4" />
+          </button>
+
+          {/* Portada y metadatos */}
+          <div className="relative z-10 flex flex-col items-center text-center pt-1">
+            <AlbumCover
+              src={album.cover_url}
+              alt={album.title}
+              className="w-36 h-36 rounded-2xl shadow-2xl mb-3.5 border border-white/15 ring-1 ring-black/20"
+              iconSize="w-9 h-9"
+            />
+            <h2 className="text-base font-bold text-main leading-snug px-4">{album.title}</h2>
+            <p className="text-xs text-muted mt-0.5">
+              {album.artist}
+              {album.year ? ` · ${album.year}` : ''}
+            </p>
+            {album.matched_track && (
+              <div className="mt-2 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-primarysubtle border border-primary/30 text-primarytext text-[11px] font-medium">
+                <IconMusic className="w-3 h-3" />
+                <span>Canción: {album.matched_track}</span>
+              </div>
+            )}
+          </div>
         </div>
+
+        <div className="px-5 pb-5 space-y-4">
 
         {/* Contexto si estamos viendo el álbum desde el perfil de un amigo */}
         {friendContext && (
@@ -247,9 +235,10 @@ export default function AlbumDetail({
               </span>
             </div>
             {friendContext.rating != null && (
-              <p className="text-muted">
-                Nota: <strong className="text-main">{friendContext.rating}/10</strong>
-              </p>
+              <div className="flex items-center gap-1.5 text-muted">
+                <span>Nota:</span>
+                <StarRatingDisplay rating={friendContext.rating} size="xs" showValue />
+              </div>
             )}
             {friendContext.note && (
               <p className="text-main/90 italic">"{friendContext.note}"</p>
@@ -284,8 +273,8 @@ export default function AlbumDetail({
                 <IconCheck className="w-3.5 h-3.5" />
                 <span>Escuchado</span>
                 {effectiveUserAlbum?.rating != null && (
-                  <span className="px-1.5 py-0.5 rounded bg-primarysubtle text-primary text-[11px]">
-                    {effectiveUserAlbum.rating}/10
+                  <span className="px-1.5 py-0.5 rounded bg-primarysubtle text-primarytext text-[11px] inline-flex items-center">
+                    <StarRatingDisplay rating={effectiveUserAlbum.rating} size="xs" showValue />
                   </span>
                 )}
               </span>
@@ -574,6 +563,7 @@ export default function AlbumDetail({
             </div>
           </div>
         )}
+        </div>
       </div>
     </div>
   );

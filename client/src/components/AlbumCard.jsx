@@ -1,5 +1,6 @@
 import { useState, useEffect } from 'react';
-import { IconMusic, IconDisc } from './Icons';
+import { IconMusic, IconDisc, IconList, IconStar, IconCheck } from './Icons';
+import { formatStars } from './StarRating';
 
 export function AlbumCover({
   src,
@@ -52,12 +53,22 @@ export function AlbumCover({
   );
 }
 
-export default function AlbumCard({ album, onClick, compact, rightContent = null }) {
+export default function AlbumCard({
+  album,
+  onClick,
+  compact,
+  rightContent = null,
+  quickActions = null,
+  showRating = true,
+  className = '',
+  style,
+}) {
   if (compact) {
     return (
       <div
         onClick={onClick}
-        className="group flex items-center gap-3 p-2.5 rounded-xl bg-card hover:bg-cardhover border border-borderc/60 hover:border-primary/50 cursor-pointer active:scale-[0.98] transition-all duration-200 ease-out shadow-sm hover:shadow-md"
+        style={style}
+        className={`group flex items-center gap-3 p-2.5 rounded-xl bg-card hover:bg-cardhover border border-borderc/60 hover:border-primary/50 cursor-pointer active:scale-[0.98] transition-all duration-200 ease-out shadow-sm hover:shadow-md ${className}`}
       >
         <AlbumCover
           src={album.cover_url}
@@ -88,7 +99,8 @@ export default function AlbumCard({ album, onClick, compact, rightContent = null
   return (
     <div
       onClick={onClick}
-      className="bg-card border border-borderc/60 rounded-xl overflow-hidden shadow-sm hover:shadow-md hover:-translate-y-0.5 hover:border-primary/50 active:scale-[0.97] active:translate-y-0 cursor-pointer transition-all duration-200 ease-out flex flex-col group"
+      style={style}
+      className={`bg-card border border-borderc/60 rounded-xl overflow-hidden shadow-sm hover:shadow-md hover:-translate-y-0.5 hover:border-primary/50 active:scale-[0.97] active:translate-y-0 cursor-pointer transition-all duration-200 ease-out flex flex-col group ${className}`}
     >
       <div className="relative aspect-square w-full bg-inputbg overflow-hidden">
         <AlbumCover
@@ -99,6 +111,51 @@ export default function AlbumCard({ album, onClick, compact, rightContent = null
           iconSize="w-7 h-7"
           showTitleFallback
         />
+        {showRating && album.rating != null && (
+          <div className="absolute top-1.5 left-1.5 inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md bg-black/75 backdrop-blur-md text-white text-[10px] font-bold shadow-sm border border-white/10">
+            <IconStar className="w-2.5 h-2.5 text-primarylight fill-current" />
+            <span className="tabular-nums">{formatStars(album.rating)}</span>
+          </div>
+        )}
+        {quickActions && (
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="absolute bottom-1.5 right-1.5 flex items-center gap-1 opacity-100 sm:opacity-0 sm:group-hover:opacity-100 sm:focus-within:opacity-100 transition-opacity duration-150 z-10"
+          >
+            {quickActions.onToListen && quickActions.status !== 'to_listen' && quickActions.status !== 'listened' && (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  quickActions.onToListen(album);
+                }}
+                title="Añadir a Por escuchar"
+                aria-label="Añadir a Por escuchar"
+                className="w-7 h-7 rounded-lg bg-black/80 hover:bg-primary text-white backdrop-blur-md border border-white/15 flex items-center justify-center transition-colors shadow-md active:scale-90"
+              >
+                <IconList className="w-3.5 h-3.5" />
+              </button>
+            )}
+            {quickActions.onRate && (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  quickActions.onRate(album);
+                }}
+                title={quickActions.status === 'listened' ? 'Editar puntuación' : 'Marcar escuchado y puntuar'}
+                aria-label="Puntuar álbum"
+                className="w-7 h-7 rounded-lg bg-black/80 hover:bg-primary text-white backdrop-blur-md border border-white/15 flex items-center justify-center transition-colors shadow-md active:scale-90"
+              >
+                {quickActions.status === 'listened' ? (
+                  <IconCheck className="w-3.5 h-3.5 text-primarylight" />
+                ) : (
+                  <IconStar className="w-3.5 h-3.5 text-primarylight" />
+                )}
+              </button>
+            )}
+          </div>
+        )}
         {album.matched_track && (
           <div className="absolute bottom-1.5 inset-x-1.5 bg-black/85 backdrop-blur-sm text-white text-[10px] px-1.5 py-0.5 rounded truncate flex items-center gap-1">
             <IconMusic className="w-2.5 h-2.5 flex-shrink-0 text-primarylight" />
