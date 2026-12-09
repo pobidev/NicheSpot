@@ -388,6 +388,7 @@ export function filterParsedTracks(tracks, { minPlays = 1, sinceUts = 0 } = {}) 
   const filtered = [];
   const albumsSet = new Set();
   let totalPlays = 0;
+  let tracksMissingAlbum = 0;
 
   for (const t of list) {
     if (!t) continue;
@@ -399,6 +400,8 @@ export function filterParsedTracks(tracks, { minPlays = 1, sinceUts = 0 } = {}) 
     totalPlays += Number(t.count || 1);
     if (t.album) {
       albumsSet.add(`${normKey(t.artist)}:::${normKey(t.album)}`);
+    } else {
+      tracksMissingAlbum += 1;
     }
   }
 
@@ -407,6 +410,7 @@ export function filterParsedTracks(tracks, { minPlays = 1, sinceUts = 0 } = {}) 
     stats: {
       uniqueTracks: filtered.length,
       uniqueAlbums: albumsSet.size,
+      tracksMissingAlbum,
       totalPlays,
     },
   };

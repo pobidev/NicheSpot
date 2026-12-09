@@ -76,6 +76,33 @@ const FILE_GUIDES = {
   },
 };
 
+function formatDurationShort(totalSeconds) {
+  const sec = Math.max(0, Math.round(Number(totalSeconds) || 0));
+  if (sec < 60) return `${Math.max(5, sec)}s`;
+  const mins = Math.floor(sec / 60);
+  const rem = sec % 60;
+  if (mins < 60) {
+    return rem >= 15 ? `${mins} min ${rem}s` : `${mins} min`;
+  }
+  const hrs = Math.floor(mins / 60);
+  const remMins = mins % 60;
+  return remMins > 0 ? `${hrs}h ${remMins}m` : `${hrs}h`;
+}
+
+function estimateImportSeconds(stats, hasListenbrainzTurbo) {
+  if (!stats) return 0;
+  const missing = Number(stats.tracksMissingAlbum || 0);
+  const albums = Number(stats.uniqueAlbums || 0);
+  // Realistic cold-cache throughput:
+  // - ListenBrainz batch (75/req) + Deezer fallback: ~22 tracks/s
+  // - Deezer + artist discography prefetch: ~7.5 tracks/s
+  // - Known albums tracklist verification: ~12 albums/s
+  const resolveRate = hasListenbrainzTurbo ? 22 : 7.5;
+  const resolveSec = missing / resolveRate;
+  const verifySec = (albums + Math.round(missing * 0.25)) / 12;
+  return Math.max(5, Math.round(resolveSec + verifySec));
+}
+
 function getJobPercent(job) {
   if (!job) return 0;
   if (job.status === 'completed') return 100;
@@ -117,6 +144,7 @@ export default function Sync() {
 
   // Shared background sync job state
   const [syncJob, setSyncJob] = useState(null);
+  const [hasListenbrainzTurbo, setHasListenbrainzTurbo] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [feedback, setFeedback] = useState(null);
 
@@ -128,6 +156,9 @@ export default function Sync() {
   const pollStatus = useCallback(async () => {
     try {
       const job = await api.getSyncStatus();
+      if (job?.has_listenbrainz_turbo !== undefined) {
+        setHasListenbrainzTurbo(Boolean(job.has_listenbrainz_turbo));
+      }
       if (!job || job.status === 'idle') return null;
       setSyncJob(job);
       return job;
@@ -420,12 +451,24 @@ export default function Sync() {
             )}
           </div>
 
-          {syncJob.status === 'running' && percent > 0 && (
-            <div className="h-1.5 w-full rounded-full bg-inputbg overflow-hidden">
-              <div
-                className="h-full rounded-full bg-primary transition-all duration-300"
-                style={{ width: `${percent}%` }}
-              />
+          {syncJob.status === 'running' && (
+            <div className="space-y-1.5">
+              {percent > 0 && (
+                <div className="h-1.5 w-full rounded-full bg-inputbg overflow-hidden">
+                  <div
+                    className="h-full rounded-full bg-primary transition-all duration-300"
+                    style={{ width: `${percent}%` }}
+                  />
+                </div>
+              )}
+              <div className="flex items-center justify-between gap-2 text-[11px] text-muted">
+                <span>Se ejecuta en segundo plano: puedes navegar por la app.</span>
+                {syncJob.eta_seconds > 0 && (
+                  <span className="font-medium text-main flex-shrink-0">
+                    ~{formatDurationShort(syncJob.eta_seconds)} restantes
+                  </span>
+                )}
+              </div>
             </div>
           )}
         </div>
@@ -566,6 +609,18 @@ export default function Sync() {
                   </div>
                 </div>
               </div>
+
+              {filteredPreview.tracks.length > 0 && (
+                <div className="flex items-center justify-between gap-2 text-[11px] text-muted">
+                  <span>
+                    Tiempo estimado:{' '}
+                    <span className="font-medium text-main">
+                      ~{formatDurationShort(estimateImportSeconds(filteredPreview.stats, hasListenbrainzTurbo))}
+                    </span>
+                  </span>
+                  <span>En segundo plano</span>
+                </div>
+              )}
 
               {parsedData.stats.skippedShortPlays > 0 && (
                 <p className="text-[11px] text-muted">
