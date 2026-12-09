@@ -1,5 +1,10 @@
 import { Router } from 'express';
-import db, { resolveFavoriteAlbums, resolveFavoriteTracks } from '../db.js';
+import db, {
+  resolveFavoriteAlbums,
+  resolveFavoriteTracks,
+  parsePrivacySettings,
+  getUserPrivacySettings,
+} from '../db.js';
 import { authenticateToken } from '../middleware/auth.js';
 import { sendPushToUser, getUserDisplayName } from '../push.js';
 import { normalizeSearchText, canonicalAlbumTitle } from '../search.js';
@@ -93,7 +98,7 @@ router.get('/', (req, res) => {
     const friends = db.prepare(`
       SELECT f.id,
         CASE WHEN f.user_id = ? THEN f.friend_id ELSE f.user_id END as friend_user_id,
-        u.username, u.display_name, u.avatar_url
+        u.username, u.display_name, u.avatar_url, u.privacy_settings
       FROM friendships f
       JOIN users u ON u.id = CASE WHEN f.user_id = ? THEN f.friend_id ELSE f.user_id END
       WHERE (f.user_id = ? OR f.friend_id = ?) AND f.status = 'accepted'
@@ -128,12 +133,14 @@ router.get('/', (req, res) => {
     res.json(friends.map((f) => {
       const friendAlbums = albumsByUser.get(Number(f.friend_user_id)) || [];
       const { affinity_score, common_albums_count } = computeMusicalAffinity(myAlbums, friendAlbums);
+      const privacy = parsePrivacySettings(f.privacy_settings);
       return {
         id: f.friend_user_id,
         friendship_id: f.id,
         username: f.username,
         display_name: f.display_name,
         avatar_url: f.avatar_url || null,
+        privacy_settings: privacy,
         affinity_score,
         common_albums_count,
         friend_listened_count: friendAlbums.length,
@@ -270,6 +277,10 @@ router.get('/:id/favorites', (req, res) => {
       return res.status(403).json({ error: 'You must be friends to view their favorites' });
     }
 
+    if (currentUserId !== targetUserId && !getUserPrivacySettings(targetUserId).show_favorites) {
+      return res.json([]);
+    }
+
     res.json(resolveFavoriteAlbums(targetUserId));
   } catch {
     res.status(500).json({ error: 'Failed to get friend favorites' });
@@ -283,6 +294,10 @@ router.get('/:id/favorite-tracks', (req, res) => {
 
     if (!canViewFriendData(currentUserId, targetUserId)) {
       return res.status(403).json({ error: 'You must be friends to view their favorite tracks' });
+    }
+
+    if (currentUserId !== targetUserId && !getUserPrivacySettings(targetUserId).show_favorites) {
+      return res.json([]);
     }
 
     res.json(resolveFavoriteTracks(targetUserId));

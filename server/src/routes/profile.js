@@ -5,6 +5,8 @@ import db, {
   MAX_FAVORITE_TRACKS,
   resolveFavoriteAlbums,
   resolveFavoriteTracks,
+  parsePrivacySettings,
+  cleanupUserSingles,
 } from '../db.js';
 import { authenticateToken } from '../middleware/auth.js';
 import {
@@ -67,7 +69,7 @@ router.get('/', (req, res) => {
 
     const user = db
       .prepare(
-        `SELECT id, username, display_name, lastfm_username, avatar_url, created_at,
+        `SELECT id, username, display_name, lastfm_username, avatar_url, privacy_settings, created_at,
                 last_scrobble_at, last_scrobble_track,
                 CASE WHEN scrobble_token IS NOT NULL THEN 1 ELSE 0 END AS has_scrobble_token
          FROM users WHERE id = ?`
@@ -94,6 +96,7 @@ router.get('/', (req, res) => {
 
     res.json({
       ...user,
+      privacy_settings: parsePrivacySettings(user.privacy_settings),
       has_scrobble_token: Boolean(user.has_scrobble_token),
       favorite_albums: resolveFavoriteAlbums(userId),
       favorite_tracks: resolveFavoriteTracks(userId),
@@ -109,7 +112,7 @@ router.get('/', (req, res) => {
 router.put('/', (req, res) => {
   try {
     const userId = req.user.id;
-    const { display_name, lastfm_username, avatar_url } = req.body;
+    const { display_name, lastfm_username, avatar_url, privacy_settings } = req.body;
 
     const current = db.prepare('SELECT * FROM users WHERE id = ?').get(userId);
     if (!current) return res.status(404).json({ error: 'User not found' });
@@ -119,16 +122,29 @@ router.put('/', (req, res) => {
       return res.status(400).json({ error: cleanAvatar.error });
     }
 
-    db.prepare('UPDATE users SET display_name = ?, lastfm_username = ?, avatar_url = ? WHERE id = ?').run(
+    const nextPrivacy =
+      privacy_settings !== undefined
+        ? JSON.stringify(
+            parsePrivacySettings({
+              ...parsePrivacySettings(current.privacy_settings),
+              ...(privacy_settings && typeof privacy_settings === 'object' ? privacy_settings : {}),
+            })
+          )
+        : current.privacy_settings || '{}';
+
+    db.prepare(
+      'UPDATE users SET display_name = ?, lastfm_username = ?, avatar_url = ?, privacy_settings = ? WHERE id = ?'
+    ).run(
       display_name !== undefined ? display_name : current.display_name,
       lastfm_username !== undefined ? lastfm_username : current.lastfm_username,
       cleanAvatar !== undefined ? cleanAvatar : current.avatar_url,
+      nextPrivacy,
       userId
     );
 
     const updated = db
       .prepare(
-        `SELECT id, username, display_name, lastfm_username, avatar_url, created_at,
+        `SELECT id, username, display_name, lastfm_username, avatar_url, privacy_settings, created_at,
                 last_scrobble_at, last_scrobble_track,
                 CASE WHEN scrobble_token IS NOT NULL THEN 1 ELSE 0 END AS has_scrobble_token
          FROM users WHERE id = ?`
@@ -137,6 +153,7 @@ router.put('/', (req, res) => {
 
     res.json({
       ...updated,
+      privacy_settings: parsePrivacySettings(updated.privacy_settings),
       has_scrobble_token: Boolean(updated.has_scrobble_token),
       favorite_albums: resolveFavoriteAlbums(userId),
       favorite_tracks: resolveFavoriteTracks(userId),
@@ -266,6 +283,15 @@ router.get('/sync-status', (req, res) => {
       ? { ...job, has_listenbrainz_turbo: hasListenbrainzTurbo }
       : { status: 'idle', has_listenbrainz_turbo: hasListenbrainzTurbo }
   );
+});
+
+router.post('/cleanup-singles', (req, res) => {
+  try {
+    const result = cleanupUserSingles(req.user.id);
+    res.json({ success: true, removed: result.removed || 0 });
+  } catch {
+    res.status(500).json({ error: 'Failed to clean up singles' });
+  }
 });
 
 router.get('/sync-lastfm/status', (req, res) => {

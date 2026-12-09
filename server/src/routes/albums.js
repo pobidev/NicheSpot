@@ -2,6 +2,8 @@ import { Router } from 'express';
 import db, {
   removeAlbumFromFavorites,
   createRecommendationNotification,
+  getUserPrivacySettings,
+  parsePrivacySettings,
 } from '../db.js';
 import { authenticateToken } from '../middleware/auth.js';
 import { normalizeMusicText, normalizeTrackTitle } from './profile.js';
@@ -9,10 +11,13 @@ import { sendPushToUser, getUserDisplayName } from '../push.js';
 import {
   createAlbumCollector,
   normalizeSearchText,
+  canonicalAlbumTitle,
   rankSearchResults,
   fetchWithTimeout,
   findDeezerArtist,
   fetchDeezerArtistAlbums,
+  computeCompositePopularity,
+  fetchLastfmAlbumListeners,
 } from '../search.js';
 import {
   getPersonalizedRecommendations,
@@ -86,56 +91,109 @@ function getOrderByClause(sort) {
 }
 
 const activePopularityBackfills = new Set();
+const backfillArtistCache = new Map(); // normArtist -> { artist, albums }
 
-async function lookupDeezerAlbumPopularity(artist, title, externalId) {
+async function getDeezerArtistAndDiscog(artistName) {
+  const norm = normalizeSearchText(artistName);
+  if (!norm) return null;
+  if (backfillArtistCache.has(norm)) return backfillArtistCache.get(norm);
+
+  const dzArtist = await findDeezerArtist(artistName);
+  if (!dzArtist?.id) {
+    setBoundedCache(backfillArtistCache, norm, null, 300);
+    return null;
+  }
+  const albums = await fetchDeezerArtistAlbums(dzArtist.id, dzArtist.name, 80, 0);
+  const entry = {
+    artist: dzArtist,
+    artistFans: Number(dzArtist.nb_fan || 0),
+    albums,
+  };
+  setBoundedCache(backfillArtistCache, norm, entry, 300);
+  return entry;
+}
+
+async function lookupCompositeAlbumPopularity(artist, title, externalId) {
   try {
+    let deezerAlbumFans = 0;
+    let deezerArtistFans = 0;
+
+    // 1. Last.fm listeners in parallel (when LASTFM_API_KEY is configured)
+    const lfmPromise = fetchLastfmAlbumListeners(artist, title);
+
+    // 2. Deezer exact ID lookup if available
     if (externalId && String(externalId).startsWith('deezer-')) {
       const dzId = String(externalId).replace(/^deezer-/, '');
       const res = await fetchWithTimeout(
         `https://api.deezer.com/album/${encodeURIComponent(dzId)}`,
         {},
-        3500
+        3000
       );
       if (res.ok) {
         const data = await res.json().catch(() => null);
-        if (data && typeof data.fans === 'number') return data.fans;
+        if (data && typeof data.fans === 'number') deezerAlbumFans = data.fans;
+        if (data?.artist?.id) {
+          const artEntry = await getDeezerArtistAndDiscog(data.artist.name || artist);
+          if (artEntry) deezerArtistFans = artEntry.artistFans;
+        }
       }
     }
 
-    const q = `artist:"${artist}" album:"${title}"`;
-    const res = await fetchWithTimeout(
-      `https://api.deezer.com/search/album?q=${encodeURIComponent(q)}&limit=5`,
-      {},
-      3500
-    );
-    if (!res.ok) return null;
-    const data = await res.json().catch(() => null);
-    const items = data?.data || [];
-    if (items.length === 0) return 0;
-
-    const normArtist = normalizeSearchText(artist);
-    const normTitle = normalizeSearchText(title);
-    let best = null;
-    for (const item of items) {
-      const aMatch = normalizeSearchText(item?.artist?.name) === normArtist;
-      const tNorm = normalizeSearchText(item?.title);
-      const tMatch = tNorm === normTitle || tNorm.includes(normTitle) || normTitle.includes(tNorm);
-      if (aMatch && tMatch) {
-        best = item;
-        break;
+    // 3. Cached artist discography lookup (handles $, ', accents & shares calls per artist)
+    if (deezerAlbumFans === 0 || deezerArtistFans === 0) {
+      const artEntry = await getDeezerArtistAndDiscog(artist);
+      if (artEntry) {
+        deezerArtistFans = Math.max(deezerArtistFans, artEntry.artistFans);
+        const targetTitle = canonicalAlbumTitle(title);
+        const match =
+          artEntry.albums.find((a) => canonicalAlbumTitle(a.title) === targetTitle) ||
+          artEntry.albums.find((a) => {
+            const c = canonicalAlbumTitle(a.title);
+            return c && targetTitle && (c.includes(targetTitle) || targetTitle.includes(c));
+          });
+        if (match) {
+          deezerAlbumFans = Math.max(deezerAlbumFans, Number(match.deezer_fans ?? match.popularity ?? 0));
+        }
       }
     }
-    const target = best || items[0];
-    if (!target?.id) return 0;
 
-    const detailRes = await fetchWithTimeout(
-      `https://api.deezer.com/album/${encodeURIComponent(target.id)}`,
-      {},
-      3500
-    );
-    if (!detailRes.ok) return null;
-    const detail = await detailRes.json().catch(() => null);
-    return typeof detail?.fans === 'number' ? detail.fans : 0;
+    // 4. Fallback unfielded Deezer search ONLY if still 0 — with strict artist+title verification
+    if (deezerAlbumFans === 0) {
+      const cleanQ = `${normalizeSearchText(artist)} ${canonicalAlbumTitle(title)}`.trim();
+      if (cleanQ) {
+        const res = await fetchWithTimeout(
+          `https://api.deezer.com/search/album?q=${encodeURIComponent(cleanQ)}&limit=6`,
+          {},
+          3000
+        );
+        if (res.ok) {
+          const data = await res.json().catch(() => null);
+          const normArtist = normalizeSearchText(artist);
+          const targetTitle = canonicalAlbumTitle(title);
+          const match = (data?.data || []).find((item) => {
+            const aNorm = normalizeSearchText(item?.artist?.name);
+            const tNorm = canonicalAlbumTitle(item?.title);
+            const aOk = aNorm === normArtist || aNorm.includes(normArtist) || normArtist.includes(aNorm);
+            const tOk = tNorm === targetTitle || (tNorm && targetTitle && (tNorm.includes(targetTitle) || targetTitle.includes(tNorm)));
+            return aOk && tOk;
+          });
+          if (match?.id) {
+            const detRes = await fetchWithTimeout(
+              `https://api.deezer.com/album/${encodeURIComponent(match.id)}`,
+              {},
+              3000
+            );
+            if (detRes.ok) {
+              const det = await detRes.json().catch(() => null);
+              if (typeof det?.fans === 'number') deezerAlbumFans = det.fans;
+            }
+          }
+        }
+      }
+    }
+
+    const lastfmListeners = await lfmPromise;
+    return computeCompositePopularity({ lastfmListeners, deezerAlbumFans, deezerArtistFans });
   } catch {
     return null;
   }
@@ -150,8 +208,9 @@ function schedulePopularityBackfill(userId) {
       `SELECT DISTINCT a.id, a.artist, a.title, a.external_id
        FROM user_albums ua
        JOIN albums a ON a.id = ua.album_id
-       WHERE ua.user_id = ? AND a.popularity IS NULL
-       LIMIT 25`
+       WHERE ua.user_id = ?
+         AND COALESCE(a.popularity_v, 0) < 2
+       ORDER BY CASE WHEN ua.status = 'listened' THEN 0 ELSE 1 END, ua.updated_at DESC`
     )
     .all(uid);
 
@@ -160,13 +219,15 @@ function schedulePopularityBackfill(userId) {
   activePopularityBackfills.add(uid);
   setImmediate(async () => {
     try {
-      const updateStmt = db.prepare('UPDATE albums SET popularity = ? WHERE id = ? AND popularity IS NULL');
+      const updateStmt = db.prepare(
+        'UPDATE albums SET popularity = ?, popularity_v = 2 WHERE id = ?'
+      );
       for (const alb of missing) {
-        const pop = await lookupDeezerAlbumPopularity(alb.artist, alb.title, alb.external_id);
+        const pop = await lookupCompositeAlbumPopularity(alb.artist, alb.title, alb.external_id);
         if (pop !== null) {
           updateStmt.run(Math.max(0, Math.round(pop)), alb.id);
         }
-        await new Promise((r) => setTimeout(r, 120));
+        await new Promise((r) => setTimeout(r, 90));
       }
     } catch {
       // Non-critical background enrichment
@@ -454,7 +515,7 @@ async function fetchFullArtistResults(cleanQ) {
   const deezerPromise = (async () => {
     const artist = await findDeezerArtist(cleanQ);
     if (!artist?.id) return;
-    const albums = await fetchDeezerArtistAlbums(artist.id, artist.name, 50);
+    const albums = await fetchDeezerArtistAlbums(artist.id, artist.name, 50, Number(artist.nb_fan || 0));
     for (const alb of albums) {
       collector.add(alb);
     }
@@ -542,8 +603,31 @@ async function fetchFullAlbumResults(cleanQ) {
     );
     if (!res.ok) return;
     const data = await res.json().catch(() => null);
-    (data?.data || []).forEach((item, idx) => {
-      if (!item?.title || !item?.artist?.name) return;
+    const rawItems = (data?.data || []).filter((item) => item?.title && item?.artist?.name);
+
+    // Enrich top 8 Deezer album matches with real album fans in parallel (fast 1.8s cap)
+    const fansById = new Map();
+    await Promise.allSettled(
+      rawItems.slice(0, 8).map(async (item) => {
+        try {
+          const detRes = await fetchWithTimeout(
+            `https://api.deezer.com/album/${encodeURIComponent(item.id)}`,
+            {},
+            1800
+          );
+          if (!detRes.ok) return;
+          const det = await detRes.json().catch(() => null);
+          if (typeof det?.fans === 'number') {
+            fansById.set(item.id, det.fans);
+          }
+        } catch {
+          // Ignore individual timeout
+        }
+      })
+    );
+
+    rawItems.forEach((item, idx) => {
+      const fans = fansById.get(item.id) || 0;
       collector.add({
         external_id: `deezer-${item.id}`,
         source: 'deezer',
@@ -553,6 +637,7 @@ async function fetchFullAlbumResults(cleanQ) {
         cover_url: item.cover_xl || item.cover_big || item.cover_medium || null,
         record_type: item.record_type || 'album',
         track_count: item.nb_tracks ?? null,
+        popularity: fans,
         popularity_rank: idx,
       });
     });
@@ -818,7 +903,7 @@ router.get('/feed', (req, res) => {
         `
       SELECT ua.id as user_album_id, ua.status, ua.rating, ua.note, ua.updated_at,
              a.id as album_id, a.external_id, a.source, a.title, a.artist, a.year, a.cover_url,
-             u.id as user_id, u.username, u.display_name, u.avatar_url
+             u.id as user_id, u.username, u.display_name, u.avatar_url, u.privacy_settings
       FROM user_albums ua
       JOIN albums a ON a.id = ua.album_id
       JOIN users u ON u.id = ua.user_id
@@ -829,12 +914,26 @@ router.get('/feed', (req, res) => {
           WHERE (f.user_id = ? OR f.friend_id = ?) AND f.status = 'accepted'
         )
       ORDER BY ua.updated_at DESC
-      LIMIT 20
+      LIMIT 40
     `
       )
       .all(userId, userId, userId);
 
-    res.json(attachTracksToAlbums(feed));
+    const visibleFeed = [];
+    for (const row of feed) {
+      const priv = parsePrivacySettings(row.privacy_settings);
+      if (!priv.show_recent_activity) continue;
+      if (row.status === 'to_listen' && !priv.show_to_listen) continue;
+      const { privacy_settings: _ignored, ...cleanRow } = row;
+      if (!priv.show_ratings) {
+        cleanRow.rating = null;
+        cleanRow.note = null;
+      }
+      visibleFeed.push(cleanRow);
+      if (visibleFeed.length >= 20) break;
+    }
+
+    res.json(attachTracksToAlbums(visibleFeed));
   } catch {
     res.status(500).json({ error: 'Failed to get feed' });
   }
@@ -853,13 +952,15 @@ router.post('/', (req, res) => {
         ? Math.round(Number(popularity))
         : null;
 
-    db.prepare(
-      'INSERT OR IGNORE INTO albums (external_id, source, title, artist, year, cover_url, popularity) VALUES (?, ?, ?, ?, ?, ?, ?)'
-    ).run(external_id, finalSource, title, artist, year || null, cover_url || null, parsedPop);
+    const popV = parsedPop != null && parsedPop > 0 ? 2 : 0;
 
-    if (parsedPop != null) {
+    db.prepare(
+      'INSERT OR IGNORE INTO albums (external_id, source, title, artist, year, cover_url, popularity, popularity_v) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
+    ).run(external_id, finalSource, title, artist, year || null, cover_url || null, parsedPop, popV);
+
+    if (parsedPop != null && parsedPop > 0) {
       db.prepare(
-        'UPDATE albums SET popularity = CASE WHEN popularity IS NULL OR popularity < ? THEN ? ELSE popularity END WHERE external_id = ? AND source = ?'
+        'UPDATE albums SET popularity = CASE WHEN popularity IS NULL OR popularity < ? THEN ? ELSE popularity END, popularity_v = 2 WHERE external_id = ? AND source = ?'
       ).run(parsedPop, parsedPop, external_id, finalSource);
     }
 
@@ -1092,7 +1193,16 @@ router.get('/user-albums/user/:userId', (req, res) => {
       return res.status(403).json({ error: 'You must be friends to view their albums' });
     }
 
-    res.json(queryUserAlbums(targetUserId, req.query));
+    const priv = getUserPrivacySettings(targetUserId);
+    let rows = queryUserAlbums(targetUserId, req.query);
+    if (!priv.show_to_listen) {
+      rows = rows.filter((r) => r.status !== 'to_listen');
+    }
+    if (!priv.show_ratings) {
+      rows = rows.map((r) => ({ ...r, rating: null, note: null }));
+    }
+    schedulePopularityBackfill(targetUserId);
+    res.json(rows);
   } catch {
     res.status(500).json({ error: 'Failed to get user albums' });
   }

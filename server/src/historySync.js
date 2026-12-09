@@ -1,4 +1,4 @@
-import db from './db.js';
+import db, { cleanupUserSingles } from './db.js';
 import { canonicalAlbumTitle, normalizeSearchText } from './search.js';
 
 const activeSyncJobs = new Map();
@@ -2060,6 +2060,9 @@ export async function ingestListeningHistory({
     }
   })();
 
+  const cleanupResult = cleanupUserSingles(userId);
+  const removedLegacySingles = cleanupResult?.removed || 0;
+
   const summary = {
     total_found: listenedFound,
     imported,
@@ -2067,7 +2070,7 @@ export async function ingestListeningHistory({
     skipped_incomplete: skippedIncomplete,
     resolved_albums: resolvedMissingCount,
     unresolved_tracks: unresolvedMissingCount,
-    skipped_singles: skippedSingles,
+    skipped_singles: skippedSingles + removedLegacySingles,
   };
 
   if (job) {

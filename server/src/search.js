@@ -249,7 +249,37 @@ export async function findDeezerArtist(artistName) {
   return artists.sort((a, b) => Number(b.nb_fan || 0) - Number(a.nb_fan || 0))[0];
 }
 
-export async function fetchDeezerArtistAlbums(artistId, artistName, limit = 50) {
+export function computeCompositePopularity({
+  lastfmListeners = 0,
+  deezerAlbumFans = 0,
+  deezerArtistFans = 0,
+} = {}) {
+  const lfm = Math.max(0, Number(lastfmListeners) || 0);
+  const alb = Math.max(0, Number(deezerAlbumFans) || 0);
+  const art = Math.max(0, Number(deezerArtistFans) || 0);
+  const artistFloor = art > 0 ? Math.round(Math.min(180000, art * 0.035)) : 0;
+  const primary = Math.max(lfm, alb) + Math.round(Math.min(lfm, alb) * 0.35);
+  return Math.round(Math.max(primary, artistFloor) + Math.round(artistFloor * 0.15));
+}
+
+export async function fetchLastfmAlbumListeners(artist, title) {
+  const apiKey = process.env.LASTFM_API_KEY?.trim();
+  if (!apiKey || !artist || !title) return 0;
+  try {
+    const url = `https://ws.audioscrobbler.com/2.0/?method=album.getinfo&artist=${encodeURIComponent(
+      artist
+    )}&album=${encodeURIComponent(title)}&autocorrect=1&api_key=${encodeURIComponent(apiKey)}&format=json`;
+    const res = await fetchWithTimeout(url, {}, 3000);
+    if (!res.ok) return 0;
+    const data = await res.json().catch(() => null);
+    const listeners = Number(data?.album?.listeners || 0);
+    return Number.isFinite(listeners) && listeners > 0 ? listeners : 0;
+  } catch {
+    return 0;
+  }
+}
+
+export async function fetchDeezerArtistAlbums(artistId, artistName, limit = 50, artistFans = 0) {
   const res = await fetchWithTimeout(
     `https://api.deezer.com/artist/${encodeURIComponent(artistId)}/albums?limit=${limit}`,
     {},
@@ -259,14 +289,21 @@ export async function fetchDeezerArtistAlbums(artistId, artistName, limit = 50) 
   const data = await res.json().catch(() => null);
   return (data?.data || [])
     .filter((item) => item?.title)
-    .map((item) => ({
-      external_id: `deezer-${item.id}`,
-      source: 'deezer',
-      title: item.title,
-      artist: artistName,
-      year: item.release_date?.substring(0, 4) || null,
-      cover_url: item.cover_xl || item.cover_big || item.cover_medium || null,
-      popularity: Number(item.fans || 0),
-      record_type: item.record_type || null,
-    }));
+    .map((item) => {
+      const albFans = Number(item.fans || 0);
+      const composite = artistFans > 0
+        ? computeCompositePopularity({ deezerAlbumFans: albFans, deezerArtistFans: artistFans })
+        : albFans;
+      return {
+        external_id: `deezer-${item.id}`,
+        source: 'deezer',
+        title: item.title,
+        artist: artistName,
+        year: item.release_date?.substring(0, 4) || null,
+        cover_url: item.cover_xl || item.cover_big || item.cover_medium || null,
+        popularity: composite,
+        deezer_fans: albFans,
+        record_type: item.record_type || null,
+      };
+    });
 }
