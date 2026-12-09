@@ -293,11 +293,11 @@ function normCleanupText(val) {
  * Removes unrated, uncommented, non-favorite legacy single entries from user_albums.
  * Safe: preserves all rated, commented, favorited, to_listen, and manually added albums.
  */
-export function cleanupUserSingles(targetUserId = null) {
+export function cleanupUserSingles(targetUserId = null, database = db) {
   const favByUser = new Map();
   const userRows = targetUserId != null
-    ? db.prepare('SELECT id, favorite_albums FROM users WHERE id = ?').all(targetUserId)
-    : db.prepare('SELECT id, favorite_albums FROM users').all();
+    ? database.prepare('SELECT id, favorite_albums FROM users WHERE id = ?').all(targetUserId)
+    : database.prepare('SELECT id, favorite_albums FROM users').all();
 
   for (const u of userRows) {
     let ids = [];
@@ -310,7 +310,7 @@ export function cleanupUserSingles(targetUserId = null) {
   }
 
   // Load album_tracklists_cache into fast lookup maps
-  const cacheRows = db
+  const cacheRows = database
     .prepare('SELECT artist_norm, album_norm, record_type, tracks_json FROM album_tracklists_cache')
     .all();
   const tracklistByKey = new Map(); // normArtist:::normAlbum -> { recordType, trackCount, tracks: Set }
@@ -344,7 +344,7 @@ export function cleanupUserSingles(targetUserId = null) {
   }
 
   // Load track_album_cache remappings (track -> parent >=4 track album)
-  const trackCacheRows = db
+  const trackCacheRows = database
     .prepare(
       `SELECT artist_norm, track_norm, album_title, record_type, track_count
        FROM track_album_cache
@@ -364,7 +364,7 @@ export function cleanupUserSingles(targetUserId = null) {
   }
 
   const candidates = targetUserId != null
-    ? db
+    ? database
         .prepare(
           `SELECT ua.id as ua_id, ua.user_id, ua.album_id, a.title, a.artist, a.source
            FROM user_albums ua
@@ -376,7 +376,7 @@ export function cleanupUserSingles(targetUserId = null) {
              AND COALESCE(ua.pending_recommendation, 0) = 0`
         )
         .all(targetUserId)
-    : db
+    : database
         .prepare(
           `SELECT ua.id as ua_id, ua.user_id, ua.album_id, a.title, a.artist, a.source
            FROM user_albums ua
@@ -435,8 +435,8 @@ export function cleanupUserSingles(targetUserId = null) {
   }
 
   if (toDelete.length > 0) {
-    const delStmt = db.prepare('DELETE FROM user_albums WHERE id = ?');
-    db.transaction(() => {
+    const delStmt = database.prepare('DELETE FROM user_albums WHERE id = ?');
+    database.transaction(() => {
       for (const id of toDelete) delStmt.run(id);
     })();
   }

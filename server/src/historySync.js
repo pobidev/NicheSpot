@@ -2060,8 +2060,8 @@ export async function ingestListeningHistory({
     }
   })();
 
-  const cleanupResult = cleanupUserSingles(userId);
-  const removedLegacySingles = cleanupResult?.removed || 0;
+  const removedLegacySingles =
+    source !== 'scrobble' ? cleanupUserSingles(userId, database)?.removed || 0 : 0;
 
   const summary = {
     total_found: listenedFound,

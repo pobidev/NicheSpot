@@ -20,6 +20,7 @@ const PORT = process.env.PORT || 3000;
 
 app.use(cors());
 app.use('/api/profile/import-history', express.json({ limit: '5mb' }));
+app.use('/api/scrobble', express.json({ limit: '2mb' }));
 app.use(express.json());
 
 app.use('/api/auth', authRoutes);
