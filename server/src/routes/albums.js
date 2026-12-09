@@ -35,7 +35,7 @@ function sendRecommendationFeedbackPush({ recommenderId, listenerId, albumId, ra
 const router = Router();
 router.use(authenticateToken);
 
-const VALID_STATUSES = ['to_listen', 'partially_listened', 'listened'];
+const VALID_STATUSES = ['to_listen', 'listened'];
 const VALID_SEARCH_TYPES = ['artist', 'album', 'song'];
 
 // Caches en memoria con TTL
@@ -82,52 +82,6 @@ function getOrderByClause(sort) {
   }
 }
 
-function attachTracksToAlbums(rows) {
-  if (!Array.isArray(rows) || rows.length === 0) return rows;
-  const ids = rows.map((r) => r.user_album_id).filter(Boolean);
-  if (ids.length === 0) return rows.map((r) => ({ ...r, tracks: [] }));
-
-  const placeholders = ids.map(() => '?').join(',');
-  const tracks = db
-    .prepare(
-      `SELECT * FROM user_album_tracks WHERE user_album_id IN (${placeholders}) ORDER BY COALESCE(track_number, 999999) ASC, id ASC`
-    )
-    .all(...ids);
-
-  const byUserAlbum = new Map();
-  for (const t of tracks) {
-    if (!byUserAlbum.has(t.user_album_id)) byUserAlbum.set(t.user_album_id, []);
-    byUserAlbum.get(t.user_album_id).push(t);
-  }
-
-  return rows.map((r) => ({
-    ...r,
-    tracks: byUserAlbum.get(r.user_album_id) || [],
-  }));
-}
-
-function syncTracksForUserAlbum(userAlbumId, tracks) {
-  if (!Array.isArray(tracks)) return;
-  const deleteAll = db.prepare('DELETE FROM user_album_tracks WHERE user_album_id = ?');
-  const insertTrack = db.prepare(`
-    INSERT OR REPLACE INTO user_album_tracks (user_album_id, track_title, track_number, listened)
-    VALUES (?, ?, ?, ?)
-  `);
-
-  db.transaction(() => {
-    deleteAll.run(userAlbumId);
-    tracks.forEach((item, idx) => {
-      const title =
-        typeof item === 'string' ? item.trim() : (item?.track_title || item?.title || '').trim();
-      if (!title) return;
-      const trackNumber =
-        typeof item === 'object' && item?.track_number != null ? Number(item.track_number) : idx + 1;
-      const listened = typeof item === 'object' && !item?.listened ? 0 : 1;
-      insertTrack.run(userAlbumId, title, trackNumber, listened);
-    });
-  })();
-}
-
 function queryUserAlbums(targetUserId, { status, sort, q }) {
   let query = `
     SELECT ua.id as user_album_id, ua.*,
@@ -154,17 +108,13 @@ function queryUserAlbums(targetUserId, { status, sort, q }) {
       a.title LIKE ? OR
       a.artist LIKE ? OR
       COALESCE(ua.note, '') LIKE ? OR
-      COALESCE(rec.display_name, '') LIKE ? OR
-      EXISTS (
-        SELECT 1 FROM user_album_tracks uat
-        WHERE uat.user_album_id = ua.id AND uat.track_title LIKE ?
-      )
+      COALESCE(rec.display_name, '') LIKE ?
     )`;
-    params.push(term, term, term, term, term);
+    params.push(term, term, term, term);
   }
 
   query += ` ORDER BY ${getOrderByClause(sort)}`;
-  return attachTracksToAlbums(db.prepare(query).all(...params));
+  return db.prepare(query).all(...params);
 }
 
 // Rate limiter para MusicBrainz (~1 req/s)
@@ -921,14 +871,9 @@ router.post('/user-albums', (req, res) => {
       removeAlbumFromFavorites(userId, effectiveAlbumId);
     }
 
-    if (Array.isArray(tracks)) syncTracksForUserAlbum(userAlbumId, tracks);
-
     const userAlbum = db.prepare('SELECT * FROM user_albums WHERE id = ?').get(userAlbumId);
-    const savedTracks = db
-      .prepare('SELECT * FROM user_album_tracks WHERE user_album_id = ? ORDER BY COALESCE(track_number, 999999) ASC')
-      .all(userAlbumId);
     invalidateDiscoverCache(userId);
-    res.status(201).json({ ...userAlbum, tracks: savedTracks });
+    res.status(201).json(userAlbum);
   } catch (err) {
     console.error('Error in POST /user-albums:', err);
     res.status(500).json({ error: 'Failed to add user album' });
@@ -988,14 +933,9 @@ router.put('/user-albums/:id', (req, res) => {
       removeAlbumFromFavorites(userId, existing.album_id);
     }
 
-    if (Array.isArray(tracks)) syncTracksForUserAlbum(existing.id, tracks);
-
     const updated = db.prepare('SELECT * FROM user_albums WHERE id = ?').get(id);
-    const savedTracks = db
-      .prepare('SELECT * FROM user_album_tracks WHERE user_album_id = ? ORDER BY COALESCE(track_number, 999999) ASC')
-      .all(id);
     invalidateDiscoverCache(userId);
-    res.json({ ...updated, tracks: savedTracks });
+    res.json(updated);
   } catch {
     res.status(500).json({ error: 'Failed to update user album' });
   }

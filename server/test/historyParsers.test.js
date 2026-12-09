@@ -190,3 +190,31 @@ test('cleans YouTube Music video tags, skips non-music videos, and filters parse
   assert.equal(since2025.tracks.length, 1);
   assert.equal(since2025.tracks[0].track, 'Instant Crush');
 });
+
+test('splits Artist - Track on non-Topic YouTube Music channels and strips VEVO/Official and pipe tags', () => {
+  const takeout = JSON.stringify([
+    {
+      header: 'YouTube Music',
+      title: 'Watched Radiohead - Nude | Official Music Video',
+      titleUrl: 'https://www.youtube.com/watch?v=10',
+      subtitles: [{ name: 'SomeUploader' }],
+      time: '2026-03-01T12:00:00Z',
+      products: ['YouTube Music'],
+    },
+    {
+      header: 'YouTube Music',
+      title: 'Watched Get Lucky (Official Audio)',
+      titleUrl: 'https://www.youtube.com/watch?v=11',
+      subtitles: [{ name: 'DaftPunkVEVO' }],
+      time: '2026-03-01T12:05:00Z',
+      products: ['YouTube Music'],
+    },
+  ]);
+
+  const parsed = parseHistoryFiles([{ name: 'watch-history.json', text: takeout }]);
+  assert.equal(parsed.tracks.length, 2);
+  assert.equal(parsed.tracks[0].artist, 'Radiohead');
+  assert.equal(parsed.tracks[0].track, 'Nude');
+  assert.equal(parsed.tracks[1].artist, 'DaftPunk');
+  assert.equal(parsed.tracks[1].track, 'Get Lucky');
+});

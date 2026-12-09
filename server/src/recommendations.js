@@ -50,13 +50,13 @@ export function buildUserTasteProfile(userId) {
     ownedAlbumIds.add(Number(row.album_id));
     ownedKeys.add(albumKey(row.artist, row.title));
 
-    if (row.status !== 'listened' && row.status !== 'partially_listened') continue;
+    if (row.status !== 'listened') continue;
     basedOnCount += 1;
 
     const normArtist = normalizeSearchText(row.artist);
     if (!normArtist || normArtist === 'various artists') continue;
 
-    let weight = row.status === 'listened' ? 1.0 : 0.5;
+    let weight = 1.0;
     if (row.rating != null) {
       const r = Number(row.rating);
       if (r >= 9) weight += 2.5;

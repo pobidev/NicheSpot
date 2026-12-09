@@ -80,7 +80,6 @@ router.get('/', (req, res) => {
       .prepare(
         `SELECT
           SUM(CASE WHEN status = 'listened' THEN 1 ELSE 0 END) AS listened_count,
-          SUM(CASE WHEN status = 'partially_listened' THEN 1 ELSE 0 END) AS partially_listened_count,
           SUM(CASE WHEN status = 'to_listen' THEN 1 ELSE 0 END) AS to_listen_count
         FROM user_albums
         WHERE user_id = ? AND COALESCE(pending_recommendation, 0) = 0`
@@ -99,7 +98,6 @@ router.get('/', (req, res) => {
       favorite_albums: resolveFavoriteAlbums(userId),
       favorite_tracks: resolveFavoriteTracks(userId),
       listened_count: counts?.listened_count || 0,
-      partially_listened_count: counts?.partially_listened_count || 0,
       to_listen_count: counts?.to_listen_count || 0,
       friends_count: friendsCount,
     });

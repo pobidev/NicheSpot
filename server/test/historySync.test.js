@@ -173,7 +173,7 @@ test('re-importing snapshot is idempotent and cross-platform completion promotes
   const userId = createUser('ana');
   const mockFetch = createMockFetch();
 
-  // First import (Spotify): 1 of 2 tracks of In Rainbows -> partially_listened
+  // First import (Spotify): 1 of 5 tracks of In Rainbows -> skipped from user_albums, saved in track history
   const first = await ingestListeningHistory({
     userId,
     source: 'spotify',
@@ -184,8 +184,8 @@ test('re-importing snapshot is idempotent and cross-platform completion promotes
     fetchImpl: mockFetch,
     database: db,
   });
-  assert.equal(first.imported, 1);
-  assert.equal(first.partially_listened, 1);
+  assert.equal(first.imported, 0);
+  assert.equal(first.skipped_incomplete, 1);
 
   // Re-import exact same snapshot -> 0 new albums, play_count stays 3 (not 6)
   const repeat = await ingestListeningHistory({
@@ -204,7 +204,7 @@ test('re-importing snapshot is idempotent and cross-platform completion promotes
     .get(userId);
   assert.equal(trackRow.play_count, 3);
 
-  // Second platform (YT Music, missing album) plays remaining tracks to reach >=80% (4 of 5) -> promotes to listened without duplicating
+  // Second platform (YT Music, missing album) adds 2 more tracks to reach 3/5 (>50%) -> imported as listened without duplicating
   await ingestListeningHistory({
     userId,
     source: 'ytmusic',
@@ -212,7 +212,6 @@ test('re-importing snapshot is idempotent and cross-platform completion promotes
     tracks: [
       { artist: 'Radiohead', album: '', track: 'Nude', count: 2, last_played_uts: 1700000200 },
       { artist: 'Radiohead', album: 'In Rainbows', track: 'Bodysnatchers', count: 1, last_played_uts: 1700000210 },
-      { artist: 'Radiohead', album: 'In Rainbows', track: 'Weird Fishes/Arpeggi', count: 1, last_played_uts: 1700000220 },
     ],
     fetchImpl: mockFetch,
     database: db,
@@ -468,7 +467,7 @@ test('filters standalone singles, remaps single releases to parent album as part
 
   // Import from YT Music:
   // 1) "Blinding Lights" (missing album) -> resolves to "After Hours" (skips single 101)
-  // 2) "Save Your Tears" (same artist, missing album) -> hits artistTrackIndex in 0 HTTP calls!
+  // 2) "Save Your Tears" + "In Your Eyes" (same artist, missing album) -> hit artistTrackIndex in 0 HTTP calls -> 3/5 (>50%) = listened!
   // 3) "One-Off Banger" (standalone single) -> discarded!
   const summary = await ingestListeningHistory({
     userId,
@@ -477,6 +476,7 @@ test('filters standalone singles, remaps single releases to parent album as part
     tracks: [
       { artist: 'The Weeknd', album: '', track: 'Blinding Lights', count: 3, last_played_uts: 1700001000 },
       { artist: 'The Weeknd', album: '', track: 'Save Your Tears', count: 2, last_played_uts: 1700001100 },
+      { artist: 'The Weeknd', album: '', track: 'In Your Eyes', count: 1, last_played_uts: 1700001150 },
       { artist: 'Indie Solo', album: '', track: 'One-Off Banger', count: 1, last_played_uts: 1700001200 },
     ],
     fetchImpl: deezerMockFetch,
@@ -484,7 +484,7 @@ test('filters standalone singles, remaps single releases to parent album as part
   });
 
   assert.equal(summary.imported, 1);
-  assert.equal(summary.partially_listened, 1);
+  assert.equal(summary.skipped_incomplete, 0);
   assert.ok(summary.skipped_singles >= 1);
 
   const rows = db
@@ -497,17 +497,17 @@ test('filters standalone singles, remaps single releases to parent album as part
     .all(userId);
   assert.equal(rows.length, 1);
   assert.equal(rows[0].title, 'After Hours');
-  assert.equal(rows[0].status, 'partially_listened');
+  assert.equal(rows[0].status, 'listened');
 
-  // "Save Your Tears" must have resolved via artistTrackIndex without triggering another track search
+  // "Save Your Tears" and "In Your Eyes" must have resolved via artistTrackIndex without extra track searches
   assert.ok(fetchCalls <= 6, `Expected <= 6 HTTP calls thanks to artistTrackIndex, got ${fetchCalls}`);
 });
 
-test('marks unknown-tracklist album with <4 distinct tracks as partially_listened', async () => {
+test('omits unknown-tracklist album with <4 distinct tracks from user_albums while preserving track history', async () => {
   const userId = createUser('carlos');
   const emptyFetch = async () => ({ ok: true, json: async () => ({ results: [], data: [] }) });
 
-  await ingestListeningHistory({
+  const summary = await ingestListeningHistory({
     userId,
     source: 'spotify',
     mode: 'snapshot',
@@ -518,9 +518,10 @@ test('marks unknown-tracklist album with <4 distinct tracks as partially_listene
     database: db,
   });
 
+  assert.equal(summary.imported, 0);
+  assert.equal(summary.skipped_incomplete, 1);
   const rows = db.prepare('SELECT status FROM user_albums WHERE user_id = ?').all(userId);
-  assert.equal(rows.length, 1);
-  assert.equal(rows[0].status, 'partially_listened');
+  assert.equal(rows.length, 0);
 });
 
 test('uses ListenBrainz batch lookup to resolve multiple tracks in a single HTTP POST', async () => {
@@ -540,6 +541,7 @@ test('uses ListenBrainz batch lookup to resolve multiple tracks in a single HTTP
         headers: new Headers({ 'x-ratelimit-remaining': '25' }),
         json: async () => [
           { artist_credit_name: 'Tame Impala', recording_name: 'Let It Happen', release_name: 'Currents' },
+          { artist_credit_name: 'Tame Impala', recording_name: 'Nangs', release_name: 'Currents' },
           { artist_credit_name: 'Tame Impala', recording_name: 'The Less I Know The Better', release_name: 'Currents' },
         ],
       };
@@ -591,6 +593,7 @@ test('uses ListenBrainz batch lookup to resolve multiple tracks in a single HTTP
     listenbrainzToken: 'lb-secret-token',
     tracks: [
       { artist: 'Tame Impala', album: '', track: 'Let It Happen', count: 2, last_played_uts: 1700003000 },
+      { artist: 'Tame Impala', album: '', track: 'Nangs', count: 1, last_played_uts: 1700003050 },
       { artist: 'Tame Impala', album: '', track: 'The Less I Know The Better', count: 3, last_played_uts: 1700003100 },
     ],
     fetchImpl: mockFetch,
@@ -600,7 +603,7 @@ test('uses ListenBrainz batch lookup to resolve multiple tracks in a single HTTP
   assert.equal(lbCalls, 1);
   assert.equal(trackSearchCalls, 0);
   assert.equal(summary.imported, 1);
-  assert.equal(summary.partially_listened, 1);
+  assert.equal(summary.skipped_incomplete, 0);
 });
 
 test('prefetches Deezer artist discography when artist has >=4 tracks and fewer albums', async () => {
@@ -677,5 +680,345 @@ test('prefetches Deezer artist discography when artist has >=4 tracks and fewer 
   assert.equal(trackSearchCalls, 0);
   assert.equal(itunesCalls, 0);
   assert.equal(summary.imported, 1);
-  assert.equal(summary.partially_listened, 0);
+  assert.equal(summary.skipped_incomplete, 0);
+});
+
+test('large import (>=150 tracks) promotes to listened, counts imported, skips unverified singles, and preserves casing on warm cache', async () => {
+  const user1 = createUser('prog_user_1');
+  const user2 = createUser('prog_user_2');
+
+  // Build 155 unique missing-album tracks:
+  // - 5 tracks of "Alpha Band" -> standard 5-track album "Alpha LP" (should become listened)
+  // - 1 track of "Solo One" -> ListenBrainz returns unverified single "Only Single" (rejected in Phase 2, must NOT stay in user_albums)
+  // - 149 filler tracks across 30 albums (each 5 tracks -> 4-5 tracks per album, verified via Deezer)
+  const tracks = [];
+  for (let i = 1; i <= 5; i++) {
+    tracks.push({ artist: 'Alpha Band', album: '', track: `Alpha Track ${i}`, count: 1, last_played_uts: 1700100000 + i });
+  }
+  tracks.push({ artist: 'Solo One', album: '', track: 'Only Single', count: 1, last_played_uts: 1700100100 });
+  for (let a = 1; a <= 30; a++) {
+    const tCount = a === 30 ? 4 : 5;
+    for (let t = 1; t <= tCount; t++) {
+      tracks.push({
+        artist: `Band ${a}`,
+        album: '',
+        track: `B${a} Track ${t}`,
+        count: 1,
+        last_played_uts: 1700101000 + a * 10 + t,
+      });
+    }
+  }
+  assert.equal(tracks.length, 155);
+
+  const mockFetch = async (url, options = {}) => {
+    const u = String(url);
+
+    // ListenBrainz batch returns only the unverified single "Only Single" -> tests progressive guard + Phase 2 cleanup
+    if (u.includes('api.listenbrainz.org/1/metadata/lookup')) {
+      const payload = JSON.parse(options.body || '{}');
+      const recs = payload.recordings || [];
+      return {
+        ok: true,
+        status: 200,
+        headers: new Headers({ 'x-ratelimit-remaining': '30' }),
+        json: async () =>
+          recs.map((r) =>
+            r.artist_name === 'Solo One'
+              ? { artist_credit_name: 'Solo One', recording_name: 'Only Single', release_name: 'Only Single' }
+              : {}
+          ),
+      };
+    }
+
+    // Deezer artist search + discography prefetch
+    if (u.includes('api.deezer.com/search/artist')) {
+      const q = decodeURIComponent(u.split('q=')[1].split('&')[0]);
+      if (q === 'Alpha Band') {
+        return { ok: true, json: async () => ({ data: [{ id: 1000, name: 'Alpha Band' }] }) };
+      }
+      const m = q.match(/^Band (\d+)$/);
+      if (m) {
+        return { ok: true, json: async () => ({ data: [{ id: 1000 + Number(m[1]), name: q }] }) };
+      }
+      return { ok: true, json: async () => ({ data: [] }) };
+    }
+
+    if (u.includes('api.deezer.com/artist/') && u.includes('/albums')) {
+      const artistId = Number(u.match(/artist\/(\d+)\/albums/)[1]);
+      if (artistId === 1000) {
+        return { ok: true, json: async () => ({ data: [{ id: 2000, title: 'Alpha LP', record_type: 'album' }] }) };
+      }
+      const bandNum = artistId - 1000;
+      return {
+        ok: true,
+        json: async () => ({ data: [{ id: 2000 + bandNum, title: `Album ${bandNum}`, record_type: 'album' }] }),
+      };
+    }
+
+    if (u.includes('api.deezer.com/search/album') && u.toLowerCase().includes('only')) {
+      return {
+        ok: true,
+        json: async () => ({
+          data: [{ id: 3001, title: 'Only Single', record_type: 'single', artist: { name: 'Solo One' } }],
+        }),
+      };
+    }
+
+    const albumMatch = u.match(/\/album\/(\d+)$/);
+    if (albumMatch) {
+      const albId = Number(albumMatch[1]);
+      if (albId === 2000) {
+        return {
+          ok: true,
+          json: async () => ({
+            id: 2000,
+            title: 'Alpha LP',
+            record_type: 'album',
+            nb_tracks: 5,
+            release_date: '2021-01-01',
+            cover_xl: 'https://dzcdn.net/alpha.jpg',
+            artist: { name: 'Alpha Band' },
+            tracks: { data: [1, 2, 3, 4, 5].map((i) => ({ title: `Alpha Track ${i}` })) },
+          }),
+        };
+      }
+      if (albId === 3001) {
+        return {
+          ok: true,
+          json: async () => ({
+            id: 3001,
+            title: 'Only Single',
+            record_type: 'single',
+            nb_tracks: 1,
+            release_date: '2022-01-01',
+            artist: { name: 'Solo One' },
+            tracks: { data: [{ title: 'Only Single' }] },
+          }),
+        };
+      }
+      const bandNum = albId - 2000;
+      return {
+        ok: true,
+        json: async () => ({
+          id: albId,
+          title: `Album ${bandNum}`,
+          record_type: 'album',
+          nb_tracks: 5,
+          release_date: '2021-01-01',
+          cover_xl: `https://dzcdn.net/alb-${bandNum}.jpg`,
+          artist: { name: `Band ${bandNum}` },
+          tracks: { data: [1, 2, 3, 4, 5].map((i) => ({ title: `B${bandNum} Track ${i}` })) },
+        }),
+      };
+    }
+
+    return { ok: true, json: async () => ({ results: [], data: [] }) };
+  };
+
+  // Run 1: Cold cache + progressive flush (>=150 tracks)
+  const run1 = await ingestListeningHistory({
+    userId: user1,
+    source: 'ytmusic',
+    mode: 'snapshot',
+    listenbrainzToken: 'lb-test-token',
+    tracks,
+    fetchImpl: mockFetch,
+    database: db,
+  });
+
+  assert.equal(run1.imported, 31);
+  assert.equal(run1.skipped_incomplete, 0);
+
+  const user1Albums = db
+    .prepare(
+      `SELECT a.title, a.artist, ua.status
+       FROM user_albums ua JOIN albums a ON a.id = ua.album_id
+       WHERE ua.user_id = ?`
+    )
+    .all(user1);
+  assert.equal(user1Albums.length, 31);
+  assert.ok(user1Albums.every((r) => r.status === 'listened'));
+  assert.ok(!user1Albums.some((r) => r.title === 'Only Single'), 'Rejected single must not remain in user_albums');
+  const alpha1 = user1Albums.find((r) => r.artist === 'Alpha Band');
+  assert.equal(alpha1.title, 'Alpha LP');
+
+  // Seed a competing 20-track deluxe edition in album_tracklists_cache before Run 2
+  // to ensure warm-cache re-import prefers track_album_cache (proper casing + standard 5-track album).
+  const deluxeTracks = Array.from({ length: 20 }, (_, i) => (i < 5 ? `Alpha Track ${i + 1}` : `Bonus ${i + 1}`));
+  db.prepare(
+    `INSERT OR REPLACE INTO album_tracklists_cache (
+       artist_norm, album_norm, tracks_json, cover_url, year, record_type, deezer_album_id, updated_at
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, datetime('now'))`
+  ).run(
+    'alpha band',
+    'alpha lp (deluxe anniversary edition)',
+    JSON.stringify(deluxeTracks),
+    'https://dzcdn.net/deluxe.jpg',
+    '2020',
+    'album',
+    '999999'
+  );
+
+  // Run 2: Warm cache on fresh user2 (Pass 1A resolves from track_album_cache + album_tracklists_cache)
+  const run2 = await ingestListeningHistory({
+    userId: user2,
+    source: 'ytmusic',
+    mode: 'snapshot',
+    listenbrainzToken: '',
+    tracks,
+    fetchImpl: mockFetch,
+    database: db,
+  });
+
+  assert.equal(run2.imported, 31);
+  assert.equal(run2.skipped_incomplete, 0);
+
+  const user2Albums = db
+    .prepare(
+      `SELECT a.title, a.artist, ua.status
+       FROM user_albums ua JOIN albums a ON a.id = ua.album_id
+       WHERE ua.user_id = ?`
+    )
+    .all(user2);
+  assert.equal(user2Albums.length, 31);
+  assert.ok(user2Albums.every((r) => r.status === 'listened'));
+  const alpha2 = user2Albums.find((r) => r.artist === 'Alpha Band');
+  assert.equal(alpha2.title, 'Alpha LP');
+});
+
+test('fetches full Deezer tracklist when album has >25 tracks so large OSTs promote to listened', async () => {
+  const userId = createUser('ost_user');
+  let fullTracksRequested = false;
+
+  const all30 = Array.from({ length: 30 }, (_, i) => `OST Track ${i + 1}`);
+  const mockFetch = async (url) => {
+    const u = String(url);
+    if (u.includes('api.deezer.com/search/album')) {
+      return {
+        ok: true,
+        json: async () => ({
+          data: [{ id: 4040, title: 'Big OST', record_type: 'album', artist: { name: 'Composer' } }],
+        }),
+      };
+    }
+    if (u.endsWith('/album/4040')) {
+      return {
+        ok: true,
+        json: async () => ({
+          id: 4040,
+          title: 'Big OST',
+          record_type: 'album',
+          nb_tracks: 30,
+          release_date: '2023-05-01',
+          artist: { name: 'Composer' },
+          tracks: { data: all30.slice(0, 25).map((title) => ({ title })) },
+        }),
+      };
+    }
+    if (u.includes('/album/4040/tracks')) {
+      fullTracksRequested = true;
+      return {
+        ok: true,
+        json: async () => ({
+          data: all30.map((title) => ({ title })),
+        }),
+      };
+    }
+    return { ok: true, json: async () => ({ results: [], data: [] }) };
+  };
+
+  // Listen to 25 of 30 tracks (tracks 6..30): with 25-track truncation only 20/25 would match (or fewer);
+  // with full 30-track fetch, 25/30 = 83.3% >= 80% -> listened!
+  const listenedTracks = all30.slice(5).map((track, idx) => ({
+    artist: 'Composer',
+    album: 'Big OST',
+    track,
+    count: 1,
+    last_played_uts: 1700200000 + idx,
+  }));
+
+  const summary = await ingestListeningHistory({
+    userId,
+    source: 'ytmusic',
+    mode: 'snapshot',
+    tracks: listenedTracks,
+    fetchImpl: mockFetch,
+    database: db,
+  });
+
+  assert.equal(fullTracksRequested, true);
+  assert.equal(summary.imported, 1);
+  assert.equal(summary.skipped_incomplete, 0);
+  const row = db.prepare('SELECT status FROM user_albums WHERE user_id = ?').get(userId);
+  assert.equal(row.status, 'listened');
+});
+
+test('does not poison track_album_cache with NULL on Deezer quota error (code 4) and refreshes 25-track cached Deezer rows', async () => {
+  const userId = createUser('quota_user');
+
+  // Seed a truncated 25-track Deezer row in album_tracklists_cache
+  const truncated25 = Array.from({ length: 25 }, (_, i) => `OST2 Track ${i + 1}`);
+  const full30 = Array.from({ length: 30 }, (_, i) => `OST2 Track ${i + 1}`);
+  db.prepare(
+    `INSERT OR REPLACE INTO album_tracklists_cache (
+       artist_norm, album_norm, tracks_json, cover_url, year, record_type, deezer_album_id, updated_at
+     ) VALUES (?, ?, ?, NULL, '2024', 'album', '5050', datetime('now'))`
+  ).run('composer two', 'big ost 2', JSON.stringify(truncated25));
+
+  let refreshedFullTracks = false;
+  const mockFetch = async (url) => {
+    const u = String(url);
+    // Simulate Deezer quota exceeded (code 4) for track search -> must NOT cache NULL
+    if (u.includes('api.deezer.com/search/track') && u.toLowerCase().includes('rate%20limited')) {
+      return { ok: true, json: async () => ({ error: { code: 4, message: 'Quota limit exceeded' } }) };
+    }
+    if (u.endsWith('/album/5050')) {
+      return {
+        ok: true,
+        json: async () => ({
+          id: 5050,
+          title: 'Big OST 2',
+          record_type: 'album',
+          nb_tracks: 30,
+          release_date: '2024-01-01',
+          artist: { name: 'Composer Two' },
+          tracks: { data: truncated25.map((title) => ({ title })) },
+        }),
+      };
+    }
+    if (u.includes('/album/5050/tracks')) {
+      refreshedFullTracks = true;
+      return { ok: true, json: async () => ({ data: full30.map((title) => ({ title })) }) };
+    }
+    return { ok: true, json: async () => ({ results: [], data: [] }) };
+  };
+
+  await ingestListeningHistory({
+    userId,
+    source: 'ytmusic',
+    mode: 'snapshot',
+    tracks: [
+      { artist: 'Rate Limited Artist', album: '', track: 'Rate Limited Song', count: 1, last_played_uts: 1700300001 },
+      ...full30.slice(5).map((track, idx) => ({
+        artist: 'Composer Two',
+        album: 'Big OST 2',
+        track,
+        count: 1,
+        last_played_uts: 1700300100 + idx,
+      })),
+    ],
+    fetchImpl: mockFetch,
+    database: db,
+  });
+
+  // Rate-limited track must NOT be cached as NULL in track_album_cache
+  const poisoned = db
+    .prepare("SELECT * FROM track_album_cache WHERE artist_norm = 'rate limited artist'")
+    .get();
+  assert.equal(poisoned, undefined);
+
+  // Truncated 25-track Deezer cache must have refreshed to 30 tracks and promoted album to listened
+  assert.equal(refreshedFullTracks, true);
+  const ua = db.prepare('SELECT status FROM user_albums WHERE user_id = ?').get(userId);
+  assert.equal(ua.status, 'listened');
 });

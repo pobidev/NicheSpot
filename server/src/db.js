@@ -55,7 +55,7 @@ db.exec(`
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     user_id INTEGER NOT NULL REFERENCES users(id),
     album_id INTEGER NOT NULL REFERENCES albums(id),
-    status TEXT NOT NULL DEFAULT 'to_listen' CHECK(status IN ('to_listen','partially_listened','listened')),
+    status TEXT NOT NULL DEFAULT 'to_listen' CHECK(status IN ('to_listen','listened')),
     rating INTEGER CHECK(rating IS NULL OR (rating BETWEEN 1 AND 10)),
     note TEXT,
     recommended_by_user_id INTEGER REFERENCES users(id),
@@ -163,40 +163,20 @@ db.exec(`
   ON push_subscriptions(user_id);
 `);
 
-// Safe migration if user_albums already existed with old CHECK constraint on status
+// Retire legacy partially_listened status: keep reviewed albums as listened, delete unreviewed partials
 try {
-  const tableSql = db
-    .prepare("SELECT sql FROM sqlite_master WHERE type='table' AND name='user_albums'")
-    .get()?.sql || '';
-
-  if (tableSql && !tableSql.includes('partially_listened')) {
-    db.pragma('foreign_keys = OFF');
-    db.exec(`
-      BEGIN TRANSACTION;
-      CREATE TABLE user_albums_new (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        user_id INTEGER NOT NULL REFERENCES users(id),
-        album_id INTEGER NOT NULL REFERENCES albums(id),
-        status TEXT NOT NULL DEFAULT 'to_listen' CHECK(status IN ('to_listen','partially_listened','listened')),
-        rating INTEGER CHECK(rating IS NULL OR (rating BETWEEN 1 AND 10)),
-        note TEXT,
-        recommended_by_user_id INTEGER REFERENCES users(id),
-        pending_recommendation INTEGER NOT NULL DEFAULT 0 CHECK(pending_recommendation IN (0, 1)),
-        updated_at TEXT DEFAULT (datetime('now')),
-        UNIQUE(user_id, album_id)
-      );
-      INSERT INTO user_albums_new (id, user_id, album_id, status, rating, note, recommended_by_user_id, updated_at)
-      SELECT id, user_id, album_id, status, rating, note, recommended_by_user_id, updated_at
-      FROM user_albums;
-      DROP TABLE user_albums;
-      ALTER TABLE user_albums_new RENAME TO user_albums;
-      COMMIT;
-    `);
-    db.pragma('foreign_keys = ON');
-  }
+  db.transaction(() => {
+    db.prepare(
+      `UPDATE user_albums
+       SET status = 'listened', updated_at = datetime('now')
+       WHERE status = 'partially_listened'
+         AND (rating IS NOT NULL OR (note IS NOT NULL AND TRIM(note) != ''))`
+    ).run();
+    db.prepare("DELETE FROM user_albums WHERE status = 'partially_listened'").run();
+    db.prepare('DELETE FROM user_album_tracks').run();
+  })();
 } catch (migErr) {
-  db.pragma('foreign_keys = ON');
-  console.warn('Schema migration notice:', migErr.message);
+  console.warn('Partial-status cleanup notice:', migErr.message);
 }
 
 // Additive column migrations for existing databases
