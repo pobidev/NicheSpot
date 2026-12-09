@@ -453,14 +453,16 @@ export default function Sync() {
 
           {syncJob.status === 'running' && (
             <div className="space-y-1.5">
-              {percent > 0 && (
-                <div className="h-1.5 w-full rounded-full bg-inputbg overflow-hidden">
+              <div className="h-1.5 w-full rounded-full bg-inputbg overflow-hidden">
+                {percent > 0 ? (
                   <div
                     className="h-full rounded-full bg-primary transition-all duration-300"
                     style={{ width: `${percent}%` }}
                   />
-                </div>
-              )}
+                ) : (
+                  <div className="h-full w-1/3 rounded-full bg-primary/70 animate-pulse" />
+                )}
+              </div>
               <div className="flex items-center justify-between gap-2 text-[11px] text-muted">
                 <span>Se ejecuta en segundo plano: puedes navegar por la app.</span>
                 {syncJob.eta_seconds > 0 && (

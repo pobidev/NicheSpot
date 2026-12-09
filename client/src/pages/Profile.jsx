@@ -69,7 +69,7 @@ export default function Profile() {
   const hasCachedProfileData = cachedProfile !== undefined && cachedAlbums !== undefined;
 
   const [profile, setProfile] = useState(() => cachedProfile || null);
-  const [tab, setTab] = useState('listened'); // 'listened' | 'partially_listened' | 'to_listen'
+  const [tab, setTab] = useState('listened'); // 'listened' | 'to_listen'
   const [sortBy, setSortBy] = useState('recent');
   const [filterQuery, setFilterQuery] = useState('');
   const [page, setPage] = useState(1);
@@ -253,10 +253,6 @@ export default function Profile() {
   }, [themeModalOpen, favModalOpen, avatarModalOpen]);
 
   const listened = useMemo(() => albums.filter((a) => a.status === 'listened'), [albums]);
-  const partiallyListened = useMemo(
-    () => albums.filter((a) => a.status === 'partially_listened'),
-    [albums]
-  );
   const toListen = useMemo(() => albums.filter((a) => a.status === 'to_listen'), [albums]);
 
   // Estadísticas: Colección total, Artistas únicos y Nota media
@@ -305,12 +301,7 @@ export default function Profile() {
   }, [listened, favSearchQuery]);
 
   const displayed = useMemo(() => {
-    const base =
-      tab === 'listened'
-        ? listened
-        : tab === 'partially_listened'
-        ? partiallyListened
-        : toListen;
+    const base = tab === 'listened' ? listened : toListen;
 
     const q = filterQuery.trim().toLowerCase();
     const filtered = q
@@ -347,7 +338,7 @@ export default function Profile() {
     });
 
     return filtered;
-  }, [tab, listened, partiallyListened, toListen, filterQuery, sortBy]);
+  }, [tab, listened, toListen, filterQuery, sortBy]);
 
   const totalPages = Math.ceil(displayed.length / PAGE_SIZE) || 1;
   const paginatedAlbums = displayed.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE);
@@ -798,26 +789,46 @@ export default function Profile() {
           </div>
         </div>
 
-        {syncing && syncJob && (
-          <div className="p-2.5 rounded-xl bg-inputbg/70 border border-borderc space-y-1.5">
-            <p className="text-[11px] text-main font-medium truncate">
-              {syncJob.message || 'Sincronizando historial...'}
-            </p>
-            {syncJob.tracklists_total > 0 && (
-              <div className="h-1.5 w-full rounded-full bg-card overflow-hidden">
-                <div
-                  className="h-full rounded-full bg-primary transition-all duration-300"
-                  style={{
-                    width: `${Math.min(
-                      100,
-                      Math.round((syncJob.tracklists_checked / syncJob.tracklists_total) * 100)
-                    )}%`,
-                  }}
-                />
+        {syncing && syncJob && (() => {
+          const syncPct =
+            syncJob.phase === 'resolving' && syncJob.resolved_total > 0
+              ? Math.min(100, Math.round((syncJob.resolved_checked / syncJob.resolved_total) * 100))
+              : syncJob.tracklists_total > 0
+                ? Math.min(100, Math.round((syncJob.tracklists_checked / syncJob.tracklists_total) * 100))
+                : 0;
+          const etaSec = Number(syncJob.eta_seconds || 0);
+          const etaLabel =
+            etaSec > 0
+              ? etaSec < 60
+                ? `~${etaSec}s`
+                : `~${Math.floor(etaSec / 60)}m${etaSec % 60 > 0 ? ` ${etaSec % 60}s` : ''}`
+              : null;
+          return (
+            <div className="p-2.5 rounded-xl bg-inputbg/70 border border-borderc space-y-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 min-w-0">
+                  <IconSpinner className="w-3.5 h-3.5 text-primary flex-shrink-0" />
+                  <p className="text-[11px] text-main font-medium truncate">
+                    {syncJob.message || 'Sincronizando historial...'}
+                  </p>
+                </div>
+                {etaLabel && (
+                  <span className="text-[10px] font-semibold text-muted flex-shrink-0">{etaLabel}</span>
+                )}
               </div>
-            )}
-          </div>
-        )}
+              <div className="h-1.5 w-full rounded-full bg-card overflow-hidden">
+                {syncPct > 0 ? (
+                  <div
+                    className="h-full rounded-full bg-primary transition-all duration-300"
+                    style={{ width: `${syncPct}%` }}
+                  />
+                ) : (
+                  <div className="h-full w-1/3 rounded-full bg-primary/70 animate-pulse" />
+                )}
+              </div>
+            </div>
+          );
+        })()}
 
         {syncMessage && (
           <p
@@ -892,43 +903,30 @@ export default function Profile() {
       </div>
 
       {/* 8. Pestañas de tu biblioteca: Escuchados, Parciales y Por escuchar */}
-      <div className="p-1 bg-inputbg rounded-xl border border-borderc flex gap-1">
+      <div className="p-1 bg-inputbg rounded-xl border border-borderc grid grid-cols-2 gap-1">
         <button
           type="button"
           onClick={() => handleTabChange('listened')}
-          className={`flex-1 py-2 px-1.5 rounded-lg text-[11px] font-semibold transition-all flex items-center justify-center gap-1 active:scale-[0.98] ${
+          className={`py-2 px-2 rounded-lg text-xs font-semibold transition-all flex items-center justify-center gap-1.5 active:scale-[0.98] ${
             tab === 'listened'
               ? 'bg-primary text-white shadow-xs font-bold'
               : 'text-muted hover:text-main'
           }`}
         >
-          <IconCheck className="w-3 h-3 flex-shrink-0" />
+          <IconCheck className="w-3.5 h-3.5 flex-shrink-0" />
           <span className="truncate">Escuchados ({listened.length})</span>
         </button>
 
         <button
           type="button"
-          onClick={() => handleTabChange('partially_listened')}
-          className={`flex-1 py-2 px-1.5 rounded-lg text-[11px] font-semibold transition-all flex items-center justify-center gap-1 active:scale-[0.98] ${
-            tab === 'partially_listened'
-              ? 'bg-primary text-white shadow-xs font-bold'
-              : 'text-muted hover:text-main'
-          }`}
-        >
-          <IconMusic className="w-3 h-3 flex-shrink-0" />
-          <span className="truncate">Parciales ({partiallyListened.length})</span>
-        </button>
-
-        <button
-          type="button"
           onClick={() => handleTabChange('to_listen')}
-          className={`flex-1 py-2 px-1.5 rounded-lg text-[11px] font-semibold transition-all flex items-center justify-center gap-1 active:scale-[0.98] ${
+          className={`py-2 px-2 rounded-lg text-xs font-semibold transition-all flex items-center justify-center gap-1.5 active:scale-[0.98] ${
             tab === 'to_listen'
               ? 'bg-primary text-white shadow-xs font-bold'
               : 'text-muted hover:text-main'
           }`}
         >
-          <IconDisc className="w-3 h-3 flex-shrink-0" />
+          <IconDisc className="w-3.5 h-3.5 flex-shrink-0" />
           <span className="truncate">Por escuchar ({toListen.length})</span>
         </button>
       </div>
@@ -980,38 +978,26 @@ export default function Profile() {
       {paginatedAlbums.length > 0 ? (
         <div className="space-y-4">
           <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
-            {paginatedAlbums.map((album) => {
-              const listenedTracks = Array.isArray(album.tracks)
-                ? album.tracks.filter((t) => t.listened).length
-                : 0;
-              const totalTracks = Array.isArray(album.tracks) ? album.tracks.length : 0;
-
-              return (
-                <div key={album.user_album_id || album.id} className="relative">
-                  <AlbumCard
-                    album={album}
-                    onClick={() => setSelectedAlbum(album)}
-                  />
-                  {album.rating != null && (
-                    <span className="absolute top-2 right-2 px-1.5 py-0.5 rounded-md bg-black/80 text-white text-[10px] font-bold flex items-center gap-0.5 pointer-events-none">
-                      <IconStar className="w-2.5 h-2.5 text-primary fill-current" />
-                      <span>{album.rating}</span>
-                    </span>
-                  )}
-                  {album.status === 'partially_listened' && totalTracks > 0 && (
-                    <span className="absolute top-2 left-2 px-1.5 py-0.5 rounded-md bg-amber-500 text-black text-[10px] font-extrabold pointer-events-none">
-                      {listenedTracks}/{totalTracks}
-                    </span>
-                  )}
-                  {album.status !== 'partially_listened' && album.recommended_by && (
-                    <span className="absolute top-2 left-2 max-w-[72%] px-1.5 py-0.5 rounded-md bg-black/80 text-primary text-[10px] font-bold truncate inline-flex items-center gap-1 pointer-events-none">
-                      <IconHeart className="w-2.5 h-2.5 fill-current flex-shrink-0" />
-                      <span className="truncate">{album.recommended_by}</span>
-                    </span>
-                  )}
-                </div>
-              );
-            })}
+            {paginatedAlbums.map((album) => (
+              <div key={album.user_album_id || album.id} className="relative">
+                <AlbumCard
+                  album={album}
+                  onClick={() => setSelectedAlbum(album)}
+                />
+                {album.rating != null && (
+                  <span className="absolute top-2 right-2 px-1.5 py-0.5 rounded-md bg-black/80 text-white text-[10px] font-bold flex items-center gap-0.5 pointer-events-none">
+                    <IconStar className="w-2.5 h-2.5 text-primary fill-current" />
+                    <span>{album.rating}</span>
+                  </span>
+                )}
+                {album.recommended_by && (
+                  <span className="absolute top-2 left-2 max-w-[72%] px-1.5 py-0.5 rounded-md bg-black/80 text-primary text-[10px] font-bold truncate inline-flex items-center gap-1 pointer-events-none">
+                    <IconHeart className="w-2.5 h-2.5 fill-current flex-shrink-0" />
+                    <span className="truncate">{album.recommended_by}</span>
+                  </span>
+                )}
+              </div>
+            ))}
           </div>
 
           {totalPages > 1 && (
@@ -1050,8 +1036,6 @@ export default function Profile() {
               ? 'No hay coincidencias con tu filtro'
               : tab === 'listened'
               ? 'Aún no tienes álbumes escuchados'
-              : tab === 'partially_listened'
-              ? 'Aún no tienes álbumes escuchados parcialmente'
               : 'Tu lista "Por escuchar" está vacía'}
           </p>
         </div>

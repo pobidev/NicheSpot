@@ -3,15 +3,20 @@ export const MIN_PLAY_MS = 30000;
 const YT_WATCH_PREFIX_RE =
   /^(?:Watched|Has visto|Viste|Mirado|Regardé|Vous avez regardé|Angesehen|Assistiu a|Visualizzato|Obejrzano)\s+/i;
 const YT_ARTIST_SUFFIX_RE = /\s*[-–—]\s*(?:Topic|Tema)\s*$/i;
+const YT_CHANNEL_SUFFIX_RE = /(?:\s*[-–—]?\s*Official(?:\s+(?:Channel|Music|Artist))?|VEVO)\s*$/i;
 const YT_REMOVED_RE = /^(?:https?:\/\/|a video that has been removed|un vídeo que se ha eliminado)/i;
 const YT_VIDEO_TAG_RE =
   /\s*[\(\[]\s*(?:official\s+(?:music\s+)?(?:video|audio|lyric(?:s)?\s+video|visualizer)|lyric(?:s)?\s+video|lyrics|letra|visualizer|audio|video\s+oficial|audio\s+oficial|hd|4k|mv|m\/v)\s*[\)\]]\s*/gi;
+const YT_PIPE_TAG_RE =
+  /\s*\|\s*(?:official\s+(?:music\s+)?(?:video|audio|lyric(?:s)?\s+video|visualizer)|lyric(?:s)?\s+video|lyrics|letra|visualizer|audio|video\s+oficial|audio\s+oficial|hd|4k|mv|m\/v).*$/i;
+const YT_TITLE_SPLIT_RE = /^(.+?)\s+[-–—]\s+(.+)$/;
 const YT_NON_MUSIC_RE =
   /(?:#shorts|\b(?:full\s+album|1\s+hour|10\s+hours|podcast|interview|entrevista|reaction|reacci[oó]n|unboxing|behind\s+the\s+scenes|making\s+of)\b)/i;
 
 function cleanYouTubeTrackTitle(raw) {
   const cleaned = String(raw || '')
     .replace(YT_VIDEO_TAG_RE, ' ')
+    .replace(YT_PIPE_TAG_RE, '')
     .replace(/\s+/g, ' ')
     .trim();
   return cleaned || String(raw || '').trim();
@@ -167,13 +172,19 @@ function parseYouTubeMusicArray(items, agg) {
     const cleanTitle = String(row.title).replace(YT_WATCH_PREFIX_RE, '').trim();
     if (!cleanTitle || YT_REMOVED_RE.test(cleanTitle) || YT_NON_MUSIC_RE.test(cleanTitle)) continue;
 
-    let artist = rawSubtitle.replace(YT_ARTIST_SUFFIX_RE, '').trim();
+    const isTopicChannel = YT_ARTIST_SUFFIX_RE.test(rawSubtitle);
+    let artist = rawSubtitle
+      .replace(YT_ARTIST_SUFFIX_RE, '')
+      .replace(YT_CHANNEL_SUFFIX_RE, '')
+      .trim();
     let track = cleanTitle;
 
-    if (!artist && cleanTitle.includes(' - ')) {
-      const idx = cleanTitle.indexOf(' - ');
-      artist = cleanTitle.slice(0, idx).trim();
-      track = cleanTitle.slice(idx + 3).trim();
+    if (!isTopicChannel) {
+      const titleMatch = cleanTitle.match(YT_TITLE_SPLIT_RE);
+      if (titleMatch && titleMatch[1].trim() && titleMatch[2].trim()) {
+        artist = titleMatch[1].trim();
+        track = titleMatch[2].trim();
+      }
     }
 
     track = cleanYouTubeTrackTitle(track);

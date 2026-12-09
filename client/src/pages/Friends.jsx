@@ -96,7 +96,6 @@ function FriendDetail({ friendId }) {
 
   const stats = useMemo(() => {
     let listened = 0;
-    let partially_listened = 0;
     let to_listen = 0;
     let ratingSum = 0;
     let ratedCount = 0;
@@ -104,10 +103,9 @@ function FriendDetail({ friendId }) {
 
     for (const a of albums) {
       if (a.status === 'listened') listened++;
-      else if (a.status === 'partially_listened') partially_listened++;
       else if (a.status === 'to_listen') to_listen++;
 
-      if ((a.status === 'listened' || a.status === 'partially_listened') && a.artist) {
+      if (a.status === 'listened' && a.artist) {
         artists.add(a.artist.trim().toLowerCase());
       }
       if (a.rating != null) {
@@ -118,7 +116,6 @@ function FriendDetail({ friendId }) {
 
     return {
       listened,
-      partially_listened,
       to_listen,
       avgRating: ratedCount > 0 ? (ratingSum / ratedCount).toFixed(1) : '—',
       uniqueArtists: artists.size,
@@ -227,14 +224,10 @@ function FriendDetail({ friendId }) {
         </div>
 
         {/* Estadísticas rápidas del amigo */}
-        <div className="grid grid-cols-4 gap-1.5 pt-2 border-t border-borderc text-center">
+        <div className="grid grid-cols-3 gap-1.5 pt-2 border-t border-borderc text-center">
           <div className="bg-inputbg/70 rounded-xl py-1.5 px-1">
             <p className="text-sm font-bold text-primary">{stats.listened}</p>
             <p className="text-[10px] text-muted">Escuchados</p>
-          </div>
-          <div className="bg-inputbg/70 rounded-xl py-1.5 px-1">
-            <p className="text-sm font-bold text-amber-400">{stats.partially_listened}</p>
-            <p className="text-[10px] text-muted">Parciales</p>
           </div>
           <div className="bg-inputbg/70 rounded-xl py-1.5 px-1">
             <p className="text-sm font-bold text-main">{stats.uniqueArtists}</p>
@@ -333,10 +326,9 @@ function FriendDetail({ friendId }) {
         </section>
       )}
 
-      <div className="p-1 bg-inputbg rounded-xl border border-borderc flex gap-1">
+      <div className="p-1 bg-inputbg rounded-xl border border-borderc grid grid-cols-2 gap-1">
         {[
           { id: 'listened', label: `Escuchados (${stats.listened})` },
-          { id: 'partially_listened', label: `Parciales (${stats.partially_listened})` },
           { id: 'to_listen', label: `Por escuchar (${stats.to_listen})` },
         ].map((t) => (
           <button
@@ -404,11 +396,7 @@ function FriendDetail({ friendId }) {
         </div>
       ) : paginatedAlbums.length > 0 ? (
         <div className="space-y-2">
-          {paginatedAlbums.map((a) => {
-            const listenedCount = Array.isArray(a.tracks)
-              ? a.tracks.filter((t) => t.listened).length
-              : 0;
-            return (
+          {paginatedAlbums.map((a) => (
               <AlbumCard
                 key={a.user_album_id || a.id}
                 album={a}
@@ -419,14 +407,6 @@ function FriendDetail({ friendId }) {
                 }}
                 rightContent={
                   <div className="flex items-center gap-1.5 flex-shrink-0">
-                    {a.status === 'partially_listened' && a.tracks?.length > 0 && (
-                      <span className="text-[11px] font-semibold text-amber-400 bg-amber-500/10 border border-amber-500/20 px-2 py-0.5 rounded-md flex items-center gap-1">
-                        <IconMusic className="w-3 h-3" />
-                        <span>
-                          {listenedCount}/{a.tracks.length}
-                        </span>
-                      </span>
-                    )}
                     {a.status !== 'to_listen' && a.rating != null && (
                       <span className="text-xs font-bold text-primary bg-primarysubtle border border-primary px-2 py-0.5 rounded-md flex items-center gap-1">
                         <IconStar className="w-3 h-3 fill-current" />
@@ -436,8 +416,7 @@ function FriendDetail({ friendId }) {
                   </div>
                 }
               />
-            );
-          })}
+          ))}
         </div>
       ) : (
         <div className="text-center py-12 bg-card border border-borderc rounded-2xl p-6 flex flex-col items-center">

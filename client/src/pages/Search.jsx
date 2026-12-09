@@ -436,16 +436,10 @@ export default function Search() {
                             className={`absolute top-2 right-2 px-1.5 py-0.5 rounded-md text-[10px] font-bold shadow-sm pointer-events-none ${
                               matchedUa.status === 'listened'
                                 ? 'bg-primary text-onprimary'
-                                : matchedUa.status === 'partially_listened'
-                                ? 'bg-amber-400 text-slate-950'
                                 : 'bg-slate-950/90 text-white'
                             }`}
                           >
-                            {matchedUa.status === 'listened'
-                              ? 'Escuchado'
-                              : matchedUa.status === 'partially_listened'
-                              ? 'Parcial'
-                              : 'Pendiente'}
+                            {matchedUa.status === 'listened' ? 'Escuchado' : 'Pendiente'}
                           </span>
                         )}
                       </div>
@@ -635,14 +629,6 @@ export default function Search() {
                               <span>Escuchado</span>
                               {item.rating != null && (
                                 <span className="text-primarytext font-bold">({item.rating}/10)</span>
-                              )}
-                            </span>
-                          ) : item.status === 'partially_listened' ? (
-                            <span className="flex items-center gap-1 text-statuspartial flex-shrink-0">
-                              <IconMusic className="w-3 h-3 inline" />
-                              <span>Parcial</span>
-                              {item.rating != null && (
-                                <span className="font-bold">({item.rating}/10)</span>
                               )}
                             </span>
                           ) : (
