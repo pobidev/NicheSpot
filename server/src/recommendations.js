@@ -73,10 +73,54 @@ export function buildUserTasteProfile(userId) {
     artistScores.set(normArtist, prev);
   }
 
+  // Incorporate real listening history from user_lastfm_tracks (play count + recency)
+  try {
+    const historyRows = db
+      .prepare(
+        `SELECT artist_norm, SUM(play_count) as total_plays, COUNT(DISTINCT track_norm) as distinct_tracks, MAX(last_played_uts) as last_uts
+         FROM user_lastfm_tracks
+         WHERE user_id = ?
+         GROUP BY artist_norm
+         ORDER BY total_plays DESC
+         LIMIT 40`
+      )
+      .all(userId);
+
+    const nowUts = Math.floor(Date.now() / 1000);
+    const ninetyDaysAgo = nowUts - 90 * 86400;
+
+    for (const h of historyRows) {
+      const normArtist = normalizeSearchText(h.artist_norm);
+      if (!normArtist || normArtist === 'various artists') continue;
+      const plays = Number(h.total_plays || 0);
+      const tracks = Number(h.distinct_tracks || 0);
+      if (plays < 2 && tracks < 2) continue;
+
+      let histWeight = Math.min(3.5, Math.log10(plays + 1) * 1.4 + Math.min(1.0, tracks * 0.15));
+      if (Number(h.last_uts || 0) >= ninetyDaysAgo) {
+        histWeight += 0.8;
+      }
+
+      const prev = artistScores.get(normArtist);
+      if (prev) {
+        prev.score += histWeight;
+      } else {
+        // Capitalize fallback name for history-only artists
+        const displayName = String(h.artist_norm || '')
+          .split(/\s+/)
+          .map((w) => (w ? w[0].toUpperCase() + w.slice(1) : ''))
+          .join(' ');
+        artistScores.set(normArtist, { name: displayName, score: histWeight, count: 0 });
+      }
+    }
+  } catch {
+    // user_lastfm_tracks optional in isolated tests
+  }
+
   const seedArtists = Array.from(artistScores.values())
     .filter((a) => a.score > 0)
     .sort((a, b) => b.score - a.score)
-    .slice(0, 6);
+    .slice(0, 12);
 
   return { ownedAlbumIds, ownedKeys, seedArtists, basedOnCount };
 }
@@ -122,8 +166,9 @@ export function collectFriendRecommendations(userId, profile) {
       popularity: 10000,
       record_type: 'album',
       signal_type: 'friend',
+      category: 'friend',
       score: 65 + (Number(row.rating) - 7) * 8 + artistMatchBoost,
-      reason: `Nota ${row.rating}/10 de ${friendName}`,
+      reason: `${Number(row.rating) / 2}★ de ${friendName}`,
     });
   }
   return out;
@@ -151,7 +196,7 @@ async function fetchDeezerRelatedArtists(artistId, limit = 8) {
 }
 
 async function collectFromDeezerGraph(seedArtists) {
-  const targets = seedArtists.slice(0, 4);
+  const targets = seedArtists.slice(0, 8);
   if (targets.length === 0) return [];
 
   // Resolve seed artists on Deezer in parallel
@@ -176,7 +221,7 @@ async function collectFromDeezerGraph(seedArtists) {
     resolvedSeeds.map(async ({ seed, dz }) => {
       const [ownAlbumsRes, relatedRes] = await Promise.allSettled([
         fetchDeezerArtistAlbums(dz.id, dz.name, 30),
-        fetchDeezerRelatedArtists(dz.id, 8),
+        fetchDeezerRelatedArtists(dz.id, 10),
       ]);
 
       if (ownAlbumsRes.status === 'fulfilled') {
@@ -189,6 +234,7 @@ async function collectFromDeezerGraph(seedArtists) {
           candidates.push({
             ...alb,
             signal_type: 'same_artist',
+            category: 'same_artist',
             score: 52 + Math.min(18, seed.score * 2),
             reason: `Más de ${dz.name}`,
           });
@@ -232,7 +278,7 @@ async function collectFromDeezerGraph(seedArtists) {
         Math.min(20, Math.log10(Number(entry.artist.nb_fan || 0) + 1) * 3.5),
     }))
     .sort((a, b) => b.totalAffinity - a.totalAffinity)
-    .slice(0, 8);
+    .slice(0, 14);
 
   // 2. Fetch top studio albums (by fans) for the top correlated artists
   await Promise.allSettled(
@@ -241,19 +287,23 @@ async function collectFromDeezerGraph(seedArtists) {
       const bestStudio = albums
         .filter(isQualityStudioAlbum)
         .sort((a, b) => Number(b.popularity || 0) - Number(a.popularity || 0))
-        .slice(0, 2);
+        .slice(0, 3);
 
+      const artistFans = Number(relEntry.artist.nb_fan || 0);
       const reason =
         relEntry.fromSeeds.length > 1
           ? `Similar a ${relEntry.fromSeeds[0]} y ${relEntry.fromSeeds[1]}`
           : `Similar a ${relEntry.fromSeeds[0]}`;
 
       for (const alb of bestStudio) {
+        const albFans = Number(alb.popularity || 0);
+        const isHiddenGem = (artistFans > 0 && artistFans < 85000) || (albFans > 0 && albFans < 18000);
         candidates.push({
           ...alb,
           signal_type: 'related_artist',
+          category: isHiddenGem ? 'hidden_gem' : 'similar',
           score: 56 + Math.min(45, relEntry.totalAffinity * 0.7),
-          reason,
+          reason: isHiddenGem ? `Joya oculta · ${reason}` : reason,
         });
       }
     })
@@ -267,7 +317,7 @@ async function collectFromLastfmCatalog(seedArtists) {
   if (!apiKey || seedArtists.length === 0) return [];
 
   const candidates = [];
-  const topSeeds = seedArtists.slice(0, 2);
+  const topSeeds = seedArtists.slice(0, 4);
 
   await Promise.allSettled(
     topSeeds.map(async (seed) => {
@@ -310,6 +360,7 @@ async function collectFromLastfmCatalog(seedArtists) {
               popularity: Number(a.playcount || 0),
               record_type: 'album',
               signal_type: 'related_artist',
+              category: 'similar',
               score: 58 + matchBoost,
               reason: `Similar a ${seed.name}`,
             });
@@ -360,6 +411,13 @@ export function rankAndDiversifyRecommendations(
         cover_url: cand.cover_url || null,
         popularity: pop,
         signal_type: cand.signal_type || 'related_artist',
+        category:
+          cand.category ||
+          (cand.signal_type === 'friend'
+            ? 'friend'
+            : cand.signal_type === 'same_artist'
+            ? 'same_artist'
+            : 'similar'),
         score: baseScore,
         reason: cand.reason || 'Recomendado para ti',
         ...(cand.album_id != null ? { album_id: cand.album_id } : {}),
@@ -380,6 +438,7 @@ export function rankAndDiversifyRecommendations(
       if (cand.signal_type === 'friend') {
         existing.reason = cand.reason;
         existing.signal_type = 'friend';
+        existing.category = 'friend';
       }
     }
   }
@@ -410,6 +469,8 @@ export function rankAndDiversifyRecommendations(
       artist: item.artist,
       year: item.year,
       cover_url: item.cover_url,
+      popularity: item.popularity,
+      category: item.category,
       reason: item.reason,
       score: Math.round(item.score),
       ...(item.album_id != null ? { album_id: item.album_id } : {}),
@@ -442,9 +503,12 @@ export async function getPersonalizedRecommendations(userId, { refresh = false }
     return emptyPayload;
   }
 
+  const rotateBy = refresh && profile.seedArtists.length > 2
+    ? 1 + (Math.floor(Date.now() / 1000) % Math.max(1, profile.seedArtists.length - 1))
+    : 0;
   const seeds =
-    refresh && profile.seedArtists.length > 2
-      ? [...profile.seedArtists.slice(1), profile.seedArtists[0]]
+    rotateBy > 0
+      ? [...profile.seedArtists.slice(rotateBy), ...profile.seedArtists.slice(0, rotateBy)]
       : profile.seedArtists;
 
   const friendCandidates = collectFriendRecommendations(uid, profile);
@@ -463,8 +527,8 @@ export async function getPersonalizedRecommendations(userId, { refresh = false }
     ownedKeys: profile.ownedKeys,
     ownedAlbumIds: profile.ownedAlbumIds,
     maxPerArtist: 2,
-    maxSameArtistTotal: 3,
-    limit: 12,
+    maxSameArtistTotal: 8,
+    limit: 40,
   });
 
   const payload = {

@@ -23,7 +23,7 @@ function sendRecommendationFeedbackPush({ recommenderId, listenerId, albumId, ra
   const album = db.prepare('SELECT title, artist FROM albums WHERE id = ?').get(albumId);
   if (!album) return;
   const listenerName = getUserDisplayName(listenerId);
-  const ratingText = rating != null ? ` y le dio ${rating}/10` : '';
+  const ratingText = rating != null ? ` y le dio ${Number(rating) / 2}★` : '';
   void sendPushToUser(recommenderId, {
     title: 'Recomendación escuchada',
     body: `${listenerName} escuchó «${album.title}» de ${album.artist}${ratingText}`,
@@ -76,16 +76,110 @@ function getOrderByClause(sort) {
       return 'a.title COLLATE NOCASE DESC, a.artist COLLATE NOCASE ASC';
     case 'rating_desc':
       return 'COALESCE(ua.rating, -1) DESC, ua.updated_at DESC';
+    case 'popularity':
+    case 'popularity_desc':
+      return 'COALESCE(a.popularity, -1) DESC, ua.updated_at DESC';
     case 'recent':
     default:
       return 'ua.updated_at DESC';
   }
 }
 
+const activePopularityBackfills = new Set();
+
+async function lookupDeezerAlbumPopularity(artist, title, externalId) {
+  try {
+    if (externalId && String(externalId).startsWith('deezer-')) {
+      const dzId = String(externalId).replace(/^deezer-/, '');
+      const res = await fetchWithTimeout(
+        `https://api.deezer.com/album/${encodeURIComponent(dzId)}`,
+        {},
+        3500
+      );
+      if (res.ok) {
+        const data = await res.json().catch(() => null);
+        if (data && typeof data.fans === 'number') return data.fans;
+      }
+    }
+
+    const q = `artist:"${artist}" album:"${title}"`;
+    const res = await fetchWithTimeout(
+      `https://api.deezer.com/search/album?q=${encodeURIComponent(q)}&limit=5`,
+      {},
+      3500
+    );
+    if (!res.ok) return null;
+    const data = await res.json().catch(() => null);
+    const items = data?.data || [];
+    if (items.length === 0) return 0;
+
+    const normArtist = normalizeSearchText(artist);
+    const normTitle = normalizeSearchText(title);
+    let best = null;
+    for (const item of items) {
+      const aMatch = normalizeSearchText(item?.artist?.name) === normArtist;
+      const tNorm = normalizeSearchText(item?.title);
+      const tMatch = tNorm === normTitle || tNorm.includes(normTitle) || normTitle.includes(tNorm);
+      if (aMatch && tMatch) {
+        best = item;
+        break;
+      }
+    }
+    const target = best || items[0];
+    if (!target?.id) return 0;
+
+    const detailRes = await fetchWithTimeout(
+      `https://api.deezer.com/album/${encodeURIComponent(target.id)}`,
+      {},
+      3500
+    );
+    if (!detailRes.ok) return null;
+    const detail = await detailRes.json().catch(() => null);
+    return typeof detail?.fans === 'number' ? detail.fans : 0;
+  } catch {
+    return null;
+  }
+}
+
+function schedulePopularityBackfill(userId) {
+  const uid = Number(userId);
+  if (!uid || activePopularityBackfills.has(uid)) return;
+
+  const missing = db
+    .prepare(
+      `SELECT DISTINCT a.id, a.artist, a.title, a.external_id
+       FROM user_albums ua
+       JOIN albums a ON a.id = ua.album_id
+       WHERE ua.user_id = ? AND a.popularity IS NULL
+       LIMIT 25`
+    )
+    .all(uid);
+
+  if (missing.length === 0) return;
+
+  activePopularityBackfills.add(uid);
+  setImmediate(async () => {
+    try {
+      const updateStmt = db.prepare('UPDATE albums SET popularity = ? WHERE id = ? AND popularity IS NULL');
+      for (const alb of missing) {
+        const pop = await lookupDeezerAlbumPopularity(alb.artist, alb.title, alb.external_id);
+        if (pop !== null) {
+          updateStmt.run(Math.max(0, Math.round(pop)), alb.id);
+        }
+        await new Promise((r) => setTimeout(r, 120));
+      }
+    } catch {
+      // Non-critical background enrichment
+    } finally {
+      activePopularityBackfills.delete(uid);
+    }
+  });
+}
+
 function queryUserAlbums(targetUserId, { status, sort, q }) {
   let query = `
     SELECT ua.id as user_album_id, ua.*,
-           a.external_id, a.source, a.title, a.artist, a.year, a.cover_url,
+           a.external_id, a.source, a.title, a.artist, a.year, a.cover_url, a.popularity,
            rec.display_name as recommended_by_name,
            rec.username as recommended_by_username,
            rec.display_name as recommended_by
@@ -748,15 +842,26 @@ router.get('/feed', (req, res) => {
 
 router.post('/', (req, res) => {
   try {
-    const { external_id, source, title, artist, year, cover_url } = req.body;
+    const { external_id, source, title, artist, year, cover_url, popularity } = req.body;
     if (!external_id || !title || !artist) {
       return res.status(400).json({ error: 'external_id, title, and artist are required' });
     }
 
     const finalSource = source || 'musicbrainz';
+    const parsedPop =
+      popularity != null && Number.isFinite(Number(popularity)) && Number(popularity) >= 0
+        ? Math.round(Number(popularity))
+        : null;
+
     db.prepare(
-      'INSERT OR IGNORE INTO albums (external_id, source, title, artist, year, cover_url) VALUES (?, ?, ?, ?, ?, ?)'
-    ).run(external_id, finalSource, title, artist, year || null, cover_url || null);
+      'INSERT OR IGNORE INTO albums (external_id, source, title, artist, year, cover_url, popularity) VALUES (?, ?, ?, ?, ?, ?, ?)'
+    ).run(external_id, finalSource, title, artist, year || null, cover_url || null, parsedPop);
+
+    if (parsedPop != null) {
+      db.prepare(
+        'UPDATE albums SET popularity = CASE WHEN popularity IS NULL OR popularity < ? THEN ? ELSE popularity END WHERE external_id = ? AND source = ?'
+      ).run(parsedPop, parsedPop, external_id, finalSource);
+    }
 
     const album = db
       .prepare('SELECT * FROM albums WHERE external_id = ? AND source = ?')
@@ -960,7 +1065,9 @@ router.delete('/user-albums/:id', (req, res) => {
 
 router.get('/user-albums', (req, res) => {
   try {
-    res.json(queryUserAlbums(req.user.id, req.query));
+    const rows = queryUserAlbums(req.user.id, req.query);
+    schedulePopularityBackfill(req.user.id);
+    res.json(rows);
   } catch {
     res.status(500).json({ error: 'Failed to get user albums' });
   }

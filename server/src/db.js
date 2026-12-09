@@ -47,6 +47,7 @@ db.exec(`
     artist TEXT NOT NULL,
     year TEXT,
     cover_url TEXT,
+    popularity INTEGER DEFAULT NULL,
     cached_at TEXT DEFAULT (datetime('now')),
     UNIQUE(external_id, source)
   );
@@ -199,6 +200,7 @@ const columnMigrations = [
   'ALTER TABLE track_album_cache ADD COLUMN itunes_collection_id TEXT',
   'ALTER TABLE track_album_cache ADD COLUMN record_type TEXT',
   'ALTER TABLE track_album_cache ADD COLUMN track_count INTEGER',
+  'ALTER TABLE albums ADD COLUMN popularity INTEGER DEFAULT NULL',
 ];
 
 for (const sql of columnMigrations) {

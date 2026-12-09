@@ -2,6 +2,75 @@ import { Router } from 'express';
 import db, { resolveFavoriteAlbums, resolveFavoriteTracks } from '../db.js';
 import { authenticateToken } from '../middleware/auth.js';
 import { sendPushToUser, getUserDisplayName } from '../push.js';
+import { normalizeSearchText, canonicalAlbumTitle } from '../search.js';
+
+export function computeMusicalAffinity(myAlbums = [], friendAlbums = []) {
+  if (!Array.isArray(myAlbums) || !Array.isArray(friendAlbums)) {
+    return { affinity_score: 0, common_albums_count: 0 };
+  }
+  if (myAlbums.length === 0 || friendAlbums.length === 0) {
+    return { affinity_score: 0, common_albums_count: 0 };
+  }
+
+  const keyFor = (a) => `${normalizeSearchText(a.artist)}:::${canonicalAlbumTitle(a.title)}`;
+  const myMap = new Map();
+  const myArtists = new Set();
+  for (const a of myAlbums) {
+    const k = keyFor(a);
+    if (k !== ':::') myMap.set(k, a.rating != null ? Number(a.rating) : null);
+    const art = normalizeSearchText(a.artist);
+    if (art && art !== 'various artists') myArtists.add(art);
+  }
+
+  const friendKeys = new Set();
+  const friendArtists = new Set();
+  let commonAlbums = 0;
+  let ratingSimSum = 0;
+  let ratedCommon = 0;
+
+  for (const a of friendAlbums) {
+    const k = keyFor(a);
+    if (k !== ':::' && !friendKeys.has(k)) {
+      friendKeys.add(k);
+      if (myMap.has(k)) {
+        commonAlbums += 1;
+        const myR = myMap.get(k);
+        const frR = a.rating != null ? Number(a.rating) : null;
+        if (myR != null && frR != null) {
+          ratingSimSum += Math.max(0, 1 - Math.abs(myR - frR) / 9);
+          ratedCommon += 1;
+        }
+      }
+    }
+    const art = normalizeSearchText(a.artist);
+    if (art && art !== 'various artists') friendArtists.add(art);
+  }
+
+  let commonArtists = 0;
+  for (const art of friendArtists) {
+    if (myArtists.has(art)) commonArtists += 1;
+  }
+
+  const minAlbumPool = Math.max(1, Math.min(myMap.size, friendKeys.size));
+  const minArtistPool = Math.max(1, Math.min(myArtists.size, friendArtists.size));
+
+  // Overlap coefficient (Szymkiewicz–Simpson) handles asymmetric library sizes gracefully
+  const albumOverlap = Math.min(1, commonAlbums / minAlbumPool);
+  const artistOverlap = Math.min(1, commonArtists / minArtistPool);
+
+  let rawScore;
+  if (ratedCommon > 0) {
+    const ratingSim = ratingSimSum / ratedCommon;
+    rawScore = albumOverlap * 0.45 + artistOverlap * 0.35 + ratingSim * 0.2;
+  } else {
+    rawScore = albumOverlap * 0.55 + artistOverlap * 0.45;
+  }
+
+  return {
+    affinity_score: Math.max(0, Math.min(100, Math.round(rawScore * 100))),
+    common_albums_count: commonAlbums,
+  };
+}
 
 const router = Router();
 router.use(authenticateToken);
@@ -30,19 +99,52 @@ router.get('/', (req, res) => {
       WHERE (f.user_id = ? OR f.friend_id = ?) AND f.status = 'accepted'
     `).all(userId, userId, userId, userId);
 
-    res.json(friends.map((f) => ({
-      id: f.friend_user_id,
-      friendship_id: f.id,
-      username: f.username,
-      display_name: f.display_name,
-      avatar_url: f.avatar_url || null,
-      user: {
+    const friendIds = friends.map((f) => Number(f.friend_user_id));
+    const albumsByUser = new Map();
+
+    if (friendIds.length > 0) {
+      const allIds = [Number(userId), ...friendIds];
+      const placeholders = allIds.map(() => '?').join(',');
+      const rows = db
+        .prepare(
+          `SELECT ua.user_id, ua.rating, a.artist, a.title
+           FROM user_albums ua
+           JOIN albums a ON a.id = ua.album_id
+           WHERE ua.user_id IN (${placeholders})
+             AND ua.status = 'listened'
+             AND COALESCE(ua.pending_recommendation, 0) = 0`
+        )
+        .all(...allIds);
+
+      for (const r of rows) {
+        const uid = Number(r.user_id);
+        if (!albumsByUser.has(uid)) albumsByUser.set(uid, []);
+        albumsByUser.get(uid).push(r);
+      }
+    }
+
+    const myAlbums = albumsByUser.get(Number(userId)) || [];
+
+    res.json(friends.map((f) => {
+      const friendAlbums = albumsByUser.get(Number(f.friend_user_id)) || [];
+      const { affinity_score, common_albums_count } = computeMusicalAffinity(myAlbums, friendAlbums);
+      return {
         id: f.friend_user_id,
+        friendship_id: f.id,
         username: f.username,
         display_name: f.display_name,
         avatar_url: f.avatar_url || null,
-      },
-    })));
+        affinity_score,
+        common_albums_count,
+        friend_listened_count: friendAlbums.length,
+        user: {
+          id: f.friend_user_id,
+          username: f.username,
+          display_name: f.display_name,
+          avatar_url: f.avatar_url || null,
+        },
+      };
+    }));
   } catch {
     res.status(500).json({ error: 'Failed to get friends' });
   }

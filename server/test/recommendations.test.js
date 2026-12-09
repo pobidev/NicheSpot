@@ -106,3 +106,36 @@ test('orders recommendations by popularity, filters EPs/compilations, and caps s
   assert.equal(ranked[0].title, 'Cross');
   assert.equal(ranked.filter((r) => r.artist === 'Daft Punk').length, 1);
 });
+
+test('incorporates user_lastfm_tracks play history into taste profile seeds', () => {
+  const userId = createUser('hist_user', 'History User');
+  const a1 = createAlbum('mb-h1', 'Discovery', 'Daft Punk', '2001');
+  db.prepare("INSERT INTO user_albums (user_id, album_id, status) VALUES (?, ?, 'listened')").run(userId, a1);
+
+  const nowUts = Math.floor(Date.now() / 1000);
+  db.prepare(
+    `INSERT INTO user_lastfm_tracks (user_id, artist_norm, album_norm, track_norm, track_title, play_count, last_played_uts)
+     VALUES (?, ?, ?, ?, ?, ?, ?)`
+  ).run(userId, 'boards of canada', 'geogaddi', 'music is math', 'Music Is Math', 25, nowUts);
+
+  const profile = buildUserTasteProfile(userId);
+  const names = profile.seedArtists.map((s) => s.name.toLowerCase());
+  assert.ok(names.includes('boards of canada'));
+  assert.ok(names.includes('daft punk'));
+});
+
+test('preserves recommendation category and popularity for client-side filtering', () => {
+  const ranked = rankAndDiversifyRecommendations(
+    [
+      { external_id: 'g1', title: 'Hidden Album', artist: 'Indie Gem', popularity: 9500, record_type: 'album', signal_type: 'related_artist', category: 'hidden_gem', score: 75, reason: 'Joya oculta · Similar a Air' },
+      { external_id: 'f1', title: 'Friend Pick', artist: 'Friend Band', popularity: 10000, record_type: 'album', signal_type: 'friend', category: 'friend', score: 85, reason: '4.5★ de Ana' },
+    ],
+    { limit: 10 }
+  );
+
+  const gem = ranked.find((r) => r.title === 'Hidden Album');
+  const friendPick = ranked.find((r) => r.title === 'Friend Pick');
+  assert.equal(gem?.category, 'hidden_gem');
+  assert.equal(gem?.popularity, 9500);
+  assert.equal(friendPick?.category, 'friend');
+});
