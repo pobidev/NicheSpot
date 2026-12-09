@@ -121,6 +121,9 @@ db.exec(`
     tracks_json TEXT NOT NULL,
     cover_url TEXT,
     year TEXT,
+    record_type TEXT,
+    deezer_album_id TEXT,
+    itunes_collection_id TEXT,
     updated_at TEXT DEFAULT (datetime('now')),
     PRIMARY KEY (artist_norm, album_norm)
   );
@@ -132,6 +135,10 @@ db.exec(`
     artist_name TEXT,
     cover_url TEXT,
     year TEXT,
+    deezer_album_id TEXT,
+    itunes_collection_id TEXT,
+    record_type TEXT,
+    track_count INTEGER,
     updated_at TEXT DEFAULT (datetime('now')),
     PRIMARY KEY (artist_norm, track_norm)
   );
@@ -205,6 +212,13 @@ const columnMigrations = [
   "ALTER TABLE user_lastfm_tracks ADD COLUMN source TEXT DEFAULT 'lastfm'",
   'ALTER TABLE album_tracklists_cache ADD COLUMN cover_url TEXT',
   'ALTER TABLE album_tracklists_cache ADD COLUMN year TEXT',
+  'ALTER TABLE album_tracklists_cache ADD COLUMN record_type TEXT',
+  'ALTER TABLE album_tracklists_cache ADD COLUMN deezer_album_id TEXT',
+  'ALTER TABLE album_tracklists_cache ADD COLUMN itunes_collection_id TEXT',
+  'ALTER TABLE track_album_cache ADD COLUMN deezer_album_id TEXT',
+  'ALTER TABLE track_album_cache ADD COLUMN itunes_collection_id TEXT',
+  'ALTER TABLE track_album_cache ADD COLUMN record_type TEXT',
+  'ALTER TABLE track_album_cache ADD COLUMN track_count INTEGER',
 ];
 
 for (const sql of columnMigrations) {

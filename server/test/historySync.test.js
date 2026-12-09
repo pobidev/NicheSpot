@@ -70,9 +70,11 @@ function createMockFetch() {
         ok: true,
         json: async () => ({
           results: [
-            { wrapperType: 'collection', collectionId: 9001 },
+            { wrapperType: 'collection', collectionId: 9001, trackCount: 4 },
             { wrapperType: 'track', trackName: 'One More Time', trackNumber: 1 },
             { wrapperType: 'track', trackName: 'Aerodynamic', trackNumber: 2 },
+            { wrapperType: 'track', trackName: 'Digital Love', trackNumber: 3 },
+            { wrapperType: 'track', trackName: 'Harder, Better, Faster, Stronger', trackNumber: 4 },
           ],
         }),
       };
@@ -83,9 +85,12 @@ function createMockFetch() {
         ok: true,
         json: async () => ({
           results: [
-            { wrapperType: 'collection', collectionId: 9002 },
+            { wrapperType: 'collection', collectionId: 9002, trackCount: 5 },
             { wrapperType: 'track', trackName: '15 Step', trackNumber: 1 },
-            { wrapperType: 'track', trackName: 'Nude', trackNumber: 2 },
+            { wrapperType: 'track', trackName: 'Bodysnatchers', trackNumber: 2 },
+            { wrapperType: 'track', trackName: 'Nude', trackNumber: 3 },
+            { wrapperType: 'track', trackName: 'Weird Fishes/Arpeggi', trackNumber: 4 },
+            { wrapperType: 'track', trackName: 'All I Need', trackNumber: 5 },
           ],
         }),
       };
@@ -99,9 +104,11 @@ function createMockFetch() {
           json: async () => ({
             results: [
               {
+                collectionId: 9002,
                 artistName: 'Radiohead',
                 trackName: 'Nude',
                 collectionName: 'In Rainbows',
+                trackCount: 5,
                 artworkUrl100: 'https://is1-ssl.mzstatic.com/image/thumb/rainbows/100x100bb.jpg',
                 releaseDate: '2007-10-10T08:00:00Z',
               },
@@ -197,12 +204,16 @@ test('re-importing snapshot is idempotent and cross-platform completion promotes
     .get(userId);
   assert.equal(trackRow.play_count, 3);
 
-  // Second platform (YT Music, missing album) plays the 2nd track "Nude" -> resolves album and promotes to listened without duplicating
+  // Second platform (YT Music, missing album) plays remaining tracks to reach >=80% (4 of 5) -> promotes to listened without duplicating
   await ingestListeningHistory({
     userId,
     source: 'ytmusic',
     mode: 'snapshot',
-    tracks: [{ artist: 'Radiohead', album: '', track: 'Nude', count: 2, last_played_uts: 1700000200 }],
+    tracks: [
+      { artist: 'Radiohead', album: '', track: 'Nude', count: 2, last_played_uts: 1700000200 },
+      { artist: 'Radiohead', album: 'In Rainbows', track: 'Bodysnatchers', count: 1, last_played_uts: 1700000210 },
+      { artist: 'Radiohead', album: 'In Rainbows', track: 'Weird Fishes/Arpeggi', count: 1, last_played_uts: 1700000220 },
+    ],
     fetchImpl: mockFetch,
     database: db,
   });
@@ -313,13 +324,31 @@ test('scrobble ListenBrainz-compatible endpoints validate token, filter <30s, an
       .get(userId);
     assert.equal(trackRow.play_count, 1);
 
-    // Ensure ingestSingleScrobble helper works directly too
-    const direct = await ingestSingleScrobble({
+    // Ensure ingestSingleScrobble helper works directly too (completes 4/4 tracks -> listened)
+    await ingestSingleScrobble({
       userId,
       artist: 'Daft Punk',
       album: 'Discovery',
       track: 'Aerodynamic',
       uts: 1700000700,
+      fetchImpl: mockFetch,
+      database: db,
+    });
+    await ingestSingleScrobble({
+      userId,
+      artist: 'Daft Punk',
+      album: 'Discovery',
+      track: 'Digital Love',
+      uts: 1700000800,
+      fetchImpl: mockFetch,
+      database: db,
+    });
+    const direct = await ingestSingleScrobble({
+      userId,
+      artist: 'Daft Punk',
+      album: 'Discovery',
+      track: 'Harder, Better, Faster, Stronger',
+      uts: 1700000900,
       fetchImpl: mockFetch,
       database: db,
     });
@@ -330,4 +359,166 @@ test('scrobble ListenBrainz-compatible endpoints validate token, filter <30s, an
   } finally {
     server.close();
   }
+});
+
+test('filters standalone singles, remaps single releases to parent album as partial, and reuses artist tracklist cache', async () => {
+  const userId = createUser('marta');
+  let fetchCalls = 0;
+
+  const deezerMockFetch = async (url) => {
+    fetchCalls += 1;
+    const u = String(url);
+
+    // Deezer track search for "Blinding Lights" -> returns both Single (id 101) and Full Album "After Hours" (id 202)
+    if (u.includes('api.deezer.com/search/track') && u.toLowerCase().includes('blinding')) {
+      return {
+        ok: true,
+        json: async () => ({
+          data: [
+            {
+              title: 'Blinding Lights',
+              artist: { name: 'The Weeknd' },
+              album: { id: 101, title: 'Blinding Lights', cover_xl: 'https://dzcdn.net/single.jpg' },
+            },
+            {
+              title: 'Blinding Lights',
+              artist: { name: 'The Weeknd' },
+              album: { id: 202, title: 'After Hours', cover_xl: 'https://dzcdn.net/afterhours.jpg' },
+            },
+          ],
+        }),
+      };
+    }
+
+    // Deezer track search for standalone single "One-Off Banger" -> only 1-track single exists
+    if (u.includes('api.deezer.com/search/track') && u.toLowerCase().includes('one-off')) {
+      return {
+        ok: true,
+        json: async () => ({
+          data: [
+            {
+              title: 'One-Off Banger',
+              artist: { name: 'Indie Solo' },
+              album: { id: 303, title: 'One-Off Banger', cover_xl: 'https://dzcdn.net/oneoff.jpg' },
+            },
+          ],
+        }),
+      };
+    }
+
+    // Deezer album detail endpoints
+    if (u.endsWith('/album/101')) {
+      return {
+        ok: true,
+        json: async () => ({
+          id: 101,
+          title: 'Blinding Lights',
+          record_type: 'single',
+          nb_tracks: 1,
+          release_date: '2019-11-29',
+          cover_xl: 'https://dzcdn.net/single.jpg',
+          artist: { name: 'The Weeknd' },
+          tracks: { data: [{ title: 'Blinding Lights' }] },
+        }),
+      };
+    }
+
+    if (u.endsWith('/album/202')) {
+      return {
+        ok: true,
+        json: async () => ({
+          id: 202,
+          title: 'After Hours',
+          record_type: 'album',
+          nb_tracks: 5,
+          release_date: '2020-03-20',
+          cover_xl: 'https://dzcdn.net/afterhours.jpg',
+          artist: { name: 'The Weeknd' },
+          tracks: {
+            data: [
+              { title: 'Alone Again' },
+              { title: 'Too Late' },
+              { title: 'Blinding Lights' },
+              { title: 'In Your Eyes' },
+              { title: 'Save Your Tears' },
+            ],
+          },
+        }),
+      };
+    }
+
+    if (u.endsWith('/album/303')) {
+      return {
+        ok: true,
+        json: async () => ({
+          id: 303,
+          title: 'One-Off Banger',
+          record_type: 'single',
+          nb_tracks: 1,
+          release_date: '2024-01-01',
+          cover_xl: 'https://dzcdn.net/oneoff.jpg',
+          artist: { name: 'Indie Solo' },
+          tracks: { data: [{ title: 'One-Off Banger' }] },
+        }),
+      };
+    }
+
+    return { ok: true, json: async () => ({ results: [], data: [] }) };
+  };
+
+  // Import from YT Music:
+  // 1) "Blinding Lights" (missing album) -> resolves to "After Hours" (skips single 101)
+  // 2) "Save Your Tears" (same artist, missing album) -> hits artistTrackIndex in 0 HTTP calls!
+  // 3) "One-Off Banger" (standalone single) -> discarded!
+  const summary = await ingestListeningHistory({
+    userId,
+    source: 'ytmusic',
+    mode: 'snapshot',
+    tracks: [
+      { artist: 'The Weeknd', album: '', track: 'Blinding Lights', count: 3, last_played_uts: 1700001000 },
+      { artist: 'The Weeknd', album: '', track: 'Save Your Tears', count: 2, last_played_uts: 1700001100 },
+      { artist: 'Indie Solo', album: '', track: 'One-Off Banger', count: 1, last_played_uts: 1700001200 },
+    ],
+    fetchImpl: deezerMockFetch,
+    database: db,
+  });
+
+  assert.equal(summary.imported, 1);
+  assert.equal(summary.partially_listened, 1);
+  assert.ok(summary.skipped_singles >= 1);
+
+  const rows = db
+    .prepare(
+      `SELECT a.title, a.artist, ua.status
+       FROM user_albums ua
+       JOIN albums a ON a.id = ua.album_id
+       WHERE ua.user_id = ?`
+    )
+    .all(userId);
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].title, 'After Hours');
+  assert.equal(rows[0].status, 'partially_listened');
+
+  // "Save Your Tears" must have resolved via artistTrackIndex without triggering another track search
+  assert.ok(fetchCalls <= 6, `Expected <= 6 HTTP calls thanks to artistTrackIndex, got ${fetchCalls}`);
+});
+
+test('marks unknown-tracklist album with <4 distinct tracks as partially_listened', async () => {
+  const userId = createUser('carlos');
+  const emptyFetch = async () => ({ ok: true, json: async () => ({ results: [], data: [] }) });
+
+  await ingestListeningHistory({
+    userId,
+    source: 'spotify',
+    mode: 'snapshot',
+    tracks: [
+      { artist: 'Obscure Band', album: 'Rare LP', track: 'Track One', count: 2, last_played_uts: 1700002000 },
+    ],
+    fetchImpl: emptyFetch,
+    database: db,
+  });
+
+  const rows = db.prepare('SELECT status FROM user_albums WHERE user_id = ?').all(userId);
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].status, 'partially_listened');
 });
