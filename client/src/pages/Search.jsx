@@ -1,9 +1,7 @@
 import { useState, useEffect, useCallback, useRef, useMemo } from 'react';
 import * as api from '../api';
-import AlbumCard, { AlbumCover } from '../components/AlbumCard';
+import AlbumCard from '../components/AlbumCard';
 import AlbumDetail from '../components/AlbumDetail';
-import UserAvatar from '../components/UserAvatar';
-import { formatStars } from '../components/StarRating';
 import {
   IconSearch,
   IconMusic,
@@ -18,7 +16,6 @@ import {
 
 const SEARCH_LIMIT = 18;
 const SKELETON_CARDS = Array.from({ length: 6 }, (_, i) => i);
-const SKELETON_FEED = Array.from({ length: 4 }, (_, i) => i);
 
 const SEARCH_TABS = [
   { id: 'artist', label: 'Por Artista', placeholder: 'Buscar artista...' },
@@ -57,9 +54,6 @@ export default function Search() {
   const [totalPages, setTotalPages] = useState(1);
   const [totalResults, setTotalResults] = useState(0);
   const [results, setResults] = useState([]);
-  const cachedFeed = api.peekCache('/api/albums/feed');
-  const [feed, setFeed] = useState(() => (Array.isArray(cachedFeed) ? cachedFeed : []));
-  const [feedLoading, setFeedLoading] = useState(() => cachedFeed === undefined);
   const cachedDiscover = api.peekCache('/api/albums/discover');
   const [discover, setDiscover] = useState(() =>
     Array.isArray(cachedDiscover?.results) ? cachedDiscover.results : []
@@ -83,7 +77,6 @@ export default function Search() {
   const [loading, setLoading] = useState(false);
   const [searchError, setSearchError] = useState(null);
 
-  const hadCachedFeedRef = useRef(cachedFeed !== undefined);
   const requestSeqRef = useRef(0);
   const activeTabIndex = Math.max(0, SEARCH_TABS.findIndex((t) => t.id === searchType));
   const activeTabMeta = SEARCH_TABS[activeTabIndex];
@@ -96,29 +89,6 @@ export default function Search() {
     refreshLibrary();
     api.getFriends().then(setFriends).catch(() => setFriends([]));
   }, [refreshLibrary]);
-
-  useEffect(() => {
-    if (query.trim()) return;
-    let active = true;
-    if (api.peekCache('/api/albums/feed') === undefined) {
-      setFeedLoading(true);
-    }
-    api
-      .getFeed()
-      .then((data) => {
-        if (active) setFeed(Array.isArray(data) ? data : []);
-      })
-      .catch(() => {
-        if (active) setFeed([]);
-      })
-      .finally(() => {
-        if (active) setFeedLoading(false);
-      });
-
-    return () => {
-      active = false;
-    };
-  }, [query]);
 
   const loadDiscover = useCallback((refresh = false) => {
     if (refresh) {
@@ -738,85 +708,6 @@ export default function Search() {
                     Escucha y valora algunos álbumes para recibir recomendaciones personalizadas.
                   </div>
                 )}
-              </div>
-
-              {/* Actividad reciente de amigos */}
-              <div className="space-y-3">
-                <h3 className="text-xs font-bold text-main uppercase tracking-wider px-0.5">
-                  Actividad reciente de amigos
-                </h3>
-              {feedLoading ? (
-                <div className="space-y-2" role="status" aria-label="Cargando actividad reciente">
-                  {SKELETON_FEED.map((i) => (
-                    <div
-                      key={i}
-                      className="bg-card border border-borderc/60 rounded-xl p-3 flex items-center gap-3 shadow-sm"
-                    >
-                      <div className="relative w-12 h-12 rounded-lg bg-inputbg flex-shrink-0 overflow-hidden cover-shimmer" />
-                      <div className="flex-1 space-y-2">
-                        <div className="h-3.5 w-2/3 rounded bg-inputbg" />
-                        <div className="h-2.5 w-1/3 rounded bg-inputbg" />
-                        <div className="h-2.5 w-1/2 rounded bg-inputbg" />
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              ) : feed.length > 0 ? (
-                <div className="space-y-2">
-                  {feed.map((item, i) => (
-                    <div
-                      key={item.user_album_id || i}
-                      onClick={() => setSelectedAlbum(item)}
-                      style={hadCachedFeedRef.current ? undefined : { '--stagger-i': Math.min(i, 10) }}
-                      className={`group ${hadCachedFeedRef.current ? '' : 'animate-stagger-item'} bg-card hover:bg-cardhover border border-borderc hover:border-primary/70 rounded-xl p-3 flex items-center gap-3 cursor-pointer transition-all duration-200 ease-out shadow-sm hover:shadow-md active:scale-[0.98]`}
-                    >
-                      <AlbumCover
-                        src={item.cover_url}
-                        alt={item.title}
-                        className="w-12 h-12 rounded-lg flex-shrink-0"
-                        imgClassName="group-hover:scale-105"
-                      />
-                      <div className="flex-1 min-w-0">
-                        <p className="text-sm font-semibold text-main truncate leading-tight group-hover:text-primarytext transition-colors">
-                          {item.title}
-                        </p>
-                        <p className="text-xs text-muted truncate mt-0.5">{item.artist}</p>
-                        <div className="text-[11px] text-primarytext font-medium mt-1 flex items-center gap-1.5 min-w-0">
-                          <UserAvatar
-                            src={item.avatar_url}
-                            name={item.display_name}
-                            username={item.username}
-                            className="w-4 h-4 text-[9px]"
-                          />
-                          <span className="truncate">{item.display_name}</span>
-                          <span className="text-muted">·</span>
-                          {item.status === 'listened' ? (
-                            <span className="flex items-center gap-1 flex-shrink-0">
-                              <IconCheck className="w-3 h-3 inline" />
-                              <span>Escuchado</span>
-                              {item.rating != null && (
-                                <span className="text-primarytext font-bold">({formatStars(item.rating)}★)</span>
-                              )}
-                            </span>
-                          ) : (
-                            <span className="flex items-center gap-1 flex-shrink-0">
-                              <IconDisc className="w-3 h-3 inline" />
-                              <span>Por escuchar</span>
-                            </span>
-                          )}
-                        </div>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              ) : (
-                <div className="text-center py-12 bg-card border border-borderc rounded-2xl p-6 flex flex-col items-center animate-fade-up">
-                  <div className="w-12 h-12 rounded-2xl bg-inputbg border border-borderc flex items-center justify-center text-muted mb-3">
-                    <IconDisc className="w-6 h-6" />
-                  </div>
-                  <p className="text-sm font-semibold text-main">Sin actividad reciente</p>
-                </div>
-              )}
               </div>
             </div>
           )}

@@ -146,6 +146,7 @@ export default function Sync() {
   const [syncJob, setSyncJob] = useState(null);
   const [hasListenbrainzTurbo, setHasListenbrainzTurbo] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [cleaningSingles, setCleaningSingles] = useState(false);
   const [feedback, setFeedback] = useState(null);
 
   const scrobbleBaseUrl =
@@ -787,6 +788,43 @@ export default function Sync() {
           )}
         </div>
       )}
+
+      {/* Mantenimiento: Limpiar singles y canciones sueltas */}
+      <div className="bg-card border border-borderc rounded-2xl p-4 flex items-center justify-between gap-3 shadow-xs">
+        <div className="min-w-0">
+          <h3 className="text-xs font-bold text-main">Limpiar singles sueltos</h3>
+          <p className="text-[11px] text-muted leading-snug mt-0.5">
+            Elimina singles sin nota ni comentario importados de historial o canciones que ya pertenecen a un álbum.
+          </p>
+        </div>
+        <button
+          type="button"
+          disabled={cleaningSingles || isRunning}
+          onClick={async () => {
+            setCleaningSingles(true);
+            setFeedback(null);
+            try {
+              const res = await api.cleanupSingles();
+              const n = Number(res?.removed || 0);
+              setFeedback({
+                type: 'success',
+                text:
+                  n > 0
+                    ? `Limpieza completada: ${n} ${n === 1 ? 'single eliminado' : 'singles eliminados'}.`
+                    : 'Tu biblioteca ya está limpia: no se encontraron singles sueltos.',
+              });
+            } catch (err) {
+              setFeedback({ type: 'error', text: err.message || 'Error al limpiar singles' });
+            } finally {
+              setCleaningSingles(false);
+            }
+          }}
+          className="px-3 py-2 rounded-xl bg-inputbg hover:bg-cardhover border border-borderc text-xs font-semibold text-main flex items-center gap-1.5 flex-shrink-0 disabled:opacity-50 active:scale-95 transition-all"
+        >
+          {cleaningSingles ? <IconSpinner className="w-3.5 h-3.5 text-primary" /> : null}
+          <span>Limpiar</span>
+        </button>
+      </div>
 
       {feedback && (
         <p className={`text-xs ${feedback.type === 'error' ? 'text-statuserror' : 'text-primarytext font-medium'}`}>

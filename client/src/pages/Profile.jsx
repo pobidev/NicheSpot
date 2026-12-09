@@ -141,6 +141,16 @@ export default function Profile() {
 
   // Modales
   const [themeModalOpen, setThemeModalOpen] = useState(false);
+  const [privacyModalOpen, setPrivacyModalOpen] = useState(false);
+  const [privacyDraft, setPrivacyDraft] = useState(() => ({
+    show_favorites: cachedProfile?.privacy_settings?.show_favorites ?? true,
+    show_stats: cachedProfile?.privacy_settings?.show_stats ?? true,
+    show_histogram: cachedProfile?.privacy_settings?.show_histogram ?? true,
+    show_ratings: cachedProfile?.privacy_settings?.show_ratings ?? true,
+    show_to_listen: cachedProfile?.privacy_settings?.show_to_listen ?? true,
+    show_recent_activity: cachedProfile?.privacy_settings?.show_recent_activity ?? true,
+  }));
+  const [savingPrivacy, setSavingPrivacy] = useState(false);
   const [selectedAlbum, setSelectedAlbum] = useState(null);
 
   // Notificaciones Push
@@ -424,6 +434,35 @@ export default function Profile() {
     setTab(newTab);
     if (newTab !== 'listened') setRatingFilter(null);
     setPage(1);
+  };
+
+  const openPrivacyModal = () => {
+    const p = profile?.privacy_settings || {};
+    setPrivacyDraft({
+      show_favorites: p.show_favorites ?? true,
+      show_stats: p.show_stats ?? true,
+      show_histogram: p.show_histogram ?? true,
+      show_ratings: p.show_ratings ?? true,
+      show_to_listen: p.show_to_listen ?? true,
+      show_recent_activity: p.show_recent_activity ?? true,
+    });
+    setPrivacyModalOpen(true);
+  };
+
+  const handleSavePrivacy = async () => {
+    setSavingPrivacy(true);
+    try {
+      const updated = await api.updateProfile({ privacy_settings: privacyDraft });
+      setProfile((prev) => ({
+        ...prev,
+        privacy_settings: updated.privacy_settings || privacyDraft,
+      }));
+      setPrivacyModalOpen(false);
+    } catch {
+      // ignore error
+    } finally {
+      setSavingPrivacy(false);
+    }
   };
 
   // Handlers de Avatar
@@ -811,14 +850,25 @@ export default function Profile() {
           </div>
         </div>
       ) : (
-        <button
-          type="button"
-          onClick={() => setEditing(true)}
-          className="w-full py-2.5 rounded-xl bg-card hover:bg-cardhover border border-borderc text-xs text-main font-semibold transition-colors flex items-center justify-center gap-1.5 shadow-xs"
-        >
-          <IconEdit className="w-3.5 h-3.5 text-primary" />
-          <span>Editar nombre</span>
-        </button>
+        <div className="grid grid-cols-2 gap-2">
+          <button
+            type="button"
+            onClick={() => setEditing(true)}
+            className="py-2.5 rounded-xl bg-card hover:bg-cardhover border border-borderc text-xs text-main font-semibold transition-colors flex items-center justify-center gap-1.5 shadow-xs active:scale-[0.99]"
+          >
+            <IconEdit className="w-3.5 h-3.5 text-primary" />
+            <span>Editar nombre</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={openPrivacyModal}
+            className="py-2.5 rounded-xl bg-card hover:bg-cardhover border border-borderc text-xs text-main font-semibold transition-colors flex items-center justify-center gap-1.5 shadow-xs active:scale-[0.99]"
+          >
+            <IconCheck className="w-3.5 h-3.5 text-primary" />
+            <span>Privacidad</span>
+          </button>
+        </div>
       )}
 
       {/* 4. Álbumes Favoritos (hasta 10) */}
@@ -1631,6 +1681,116 @@ export default function Profile() {
                     );
                   })}
                 </div>
+              </div>
+            </div>
+          </div>,
+          document.body
+        )}
+
+      {/* MODAL: Privacidad del perfil */}
+      {privacyModalOpen &&
+        createPortal(
+          <div
+            onClick={(e) => e.target === e.currentTarget && setPrivacyModalOpen(false)}
+            className="fixed inset-0 z-[100] bg-black/80 backdrop-blur-sm flex items-center justify-center p-4 animate-backdrop-in"
+          >
+            <div className="bg-card border border-borderc rounded-2xl w-full max-w-md max-h-[85dvh] overflow-y-auto p-5 space-y-4 shadow-2xl animate-modal-in">
+              <div className="flex items-center justify-between">
+                <div>
+                  <h3 className="text-sm font-bold text-main">Privacidad del perfil</h3>
+                  <p className="text-[11px] text-muted">
+                    Elige qué secciones pueden ver tus amigos
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setPrivacyModalOpen(false)}
+                  className="w-8 h-8 rounded-full bg-inputbg hover:bg-cardhover text-muted hover:text-main flex items-center justify-center"
+                >
+                  <IconClose className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="space-y-2">
+                {[
+                  {
+                    key: 'show_favorites',
+                    title: 'Álbumes y canciones favoritas',
+                    desc: 'Muestra tu Top 10 de favoritos en tu perfil',
+                  },
+                  {
+                    key: 'show_stats',
+                    title: 'Estadísticas generales',
+                    desc: 'Número de álbumes escuchados, artistas y media',
+                  },
+                  {
+                    key: 'show_histogram',
+                    title: 'Histograma de estrellas',
+                    desc: 'Distribución visual de tus puntuaciones',
+                  },
+                  {
+                    key: 'show_ratings',
+                    title: 'Notas y comentarios',
+                    desc: 'Oculta tus estrellas y reseñas en álbumes y actividad',
+                  },
+                  {
+                    key: 'show_to_listen',
+                    title: 'Lista "Por escuchar"',
+                    desc: 'Permite a tus amigos ver tus discos pendientes',
+                  },
+                  {
+                    key: 'show_recent_activity',
+                    title: 'Aparecer en Actividad reciente',
+                    desc: 'Comparte tus nuevas escuchas en el feed de amigos',
+                  },
+                ].map((opt) => {
+                  const enabled = Boolean(privacyDraft[opt.key]);
+                  return (
+                    <button
+                      key={opt.key}
+                      type="button"
+                      onClick={() =>
+                        setPrivacyDraft((prev) => ({ ...prev, [opt.key]: !prev[opt.key] }))
+                      }
+                      className="w-full flex items-center justify-between gap-3 p-3 rounded-xl bg-inputbg/70 hover:bg-cardhover border border-borderc/80 text-left transition-colors"
+                    >
+                      <div className="min-w-0">
+                        <p className="text-xs font-semibold text-main">{opt.title}</p>
+                        <p className="text-[11px] text-muted leading-snug mt-0.5">{opt.desc}</p>
+                      </div>
+                      <span
+                        className={`relative inline-flex h-5 w-9 flex-shrink-0 items-center rounded-full transition-colors ${
+                          enabled ? 'bg-primary' : 'bg-borderc'
+                        }`}
+                      >
+                        <span
+                          className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow transition-transform ${
+                            enabled ? 'translate-x-4' : 'translate-x-1'
+                          }`}
+                        />
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="flex gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setPrivacyModalOpen(false)}
+                  className="flex-1 py-2.5 rounded-xl bg-inputbg hover:bg-cardhover border border-borderc text-xs text-muted font-semibold"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="button"
+                  disabled={savingPrivacy}
+                  onClick={handleSavePrivacy}
+                  className="flex-1 py-2.5 rounded-xl bg-primary hover:bg-primaryhover text-onprimary text-xs font-bold flex items-center justify-center gap-1.5 disabled:opacity-50"
+                >
+                  {savingPrivacy ? <IconSpinner className="w-3.5 h-3.5" /> : null}
+                  <span>Guardar cambios</span>
+                </button>
               </div>
             </div>
           </div>,

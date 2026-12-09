@@ -158,6 +158,7 @@ export const getFavoriteTracks = (opts) => cachedGet('/api/profile/favorite-trac
 export const updateFavoriteTracks = (tracks) =>
   api('/api/profile/favorite-tracks', { method: 'PUT', body: JSON.stringify({ tracks }) });
 export const syncLastfm = () => api('/api/profile/sync-lastfm', { method: 'POST' });
+export const cleanupSingles = () => api('/api/profile/cleanup-singles', { method: 'POST' });
 export const getLastfmSyncStatus = () => api('/api/profile/sync-status');
 export const getSyncStatus = () => api('/api/profile/sync-status');
 export const importHistory = (data) =>
