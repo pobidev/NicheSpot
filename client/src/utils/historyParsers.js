@@ -4,6 +4,18 @@ const YT_WATCH_PREFIX_RE =
   /^(?:Watched|Has visto|Viste|Mirado|Regardé|Vous avez regardé|Angesehen|Assistiu a|Visualizzato|Obejrzano)\s+/i;
 const YT_ARTIST_SUFFIX_RE = /\s*[-–—]\s*(?:Topic|Tema)\s*$/i;
 const YT_REMOVED_RE = /^(?:https?:\/\/|a video that has been removed|un vídeo que se ha eliminado)/i;
+const YT_VIDEO_TAG_RE =
+  /\s*[\(\[]\s*(?:official\s+(?:music\s+)?(?:video|audio|lyric(?:s)?\s+video|visualizer)|lyric(?:s)?\s+video|lyrics|letra|visualizer|audio|video\s+oficial|audio\s+oficial|hd|4k|mv|m\/v)\s*[\)\]]\s*/gi;
+const YT_NON_MUSIC_RE =
+  /(?:#shorts|\b(?:full\s+album|1\s+hour|10\s+hours|podcast|interview|entrevista|reaction|reacci[oó]n|unboxing|behind\s+the\s+scenes|making\s+of)\b)/i;
+
+function cleanYouTubeTrackTitle(raw) {
+  const cleaned = String(raw || '')
+    .replace(YT_VIDEO_TAG_RE, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return cleaned || String(raw || '').trim();
+}
 
 function normKey(str) {
   return String(str || '')
@@ -153,7 +165,7 @@ function parseYouTubeMusicArray(items, agg) {
     if (!isYtMusic) continue;
 
     const cleanTitle = String(row.title).replace(YT_WATCH_PREFIX_RE, '').trim();
-    if (!cleanTitle || YT_REMOVED_RE.test(cleanTitle)) continue;
+    if (!cleanTitle || YT_REMOVED_RE.test(cleanTitle) || YT_NON_MUSIC_RE.test(cleanTitle)) continue;
 
     let artist = rawSubtitle.replace(YT_ARTIST_SUFFIX_RE, '').trim();
     let track = cleanTitle;
@@ -164,6 +176,7 @@ function parseYouTubeMusicArray(items, agg) {
       track = cleanTitle.slice(idx + 3).trim();
     }
 
+    track = cleanYouTubeTrackTitle(track);
     if (!artist || !track) continue;
 
     agg.add({
@@ -365,4 +378,36 @@ export function parseHistoryFiles(files) {
     throw new Error('No se encontraron canciones reproducidas (≥ 30s) en el archivo.');
   }
   return out;
+}
+
+export function filterParsedTracks(tracks, { minPlays = 1, sinceUts = 0 } = {}) {
+  const list = Array.isArray(tracks) ? tracks : [];
+  const safeMinPlays = Math.max(1, Math.floor(Number(minPlays) || 1));
+  const safeSinceUts = Math.max(0, Math.floor(Number(sinceUts) || 0));
+
+  const filtered = [];
+  const albumsSet = new Set();
+  let totalPlays = 0;
+
+  for (const t of list) {
+    if (!t) continue;
+    if (Number(t.count || 1) < safeMinPlays) continue;
+    if (safeSinceUts > 0 && Number(t.last_played_uts || 0) > 0 && Number(t.last_played_uts) < safeSinceUts) {
+      continue;
+    }
+    filtered.push(t);
+    totalPlays += Number(t.count || 1);
+    if (t.album) {
+      albumsSet.add(`${normKey(t.artist)}:::${normKey(t.album)}`);
+    }
+  }
+
+  return {
+    tracks: filtered,
+    stats: {
+      uniqueTracks: filtered.length,
+      uniqueAlbums: albumsSet.size,
+      totalPlays,
+    },
+  };
 }

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { parseHistoryFiles } from '../../client/src/utils/historyParsers.js';
+import { parseHistoryFiles, filterParsedTracks } from '../../client/src/utils/historyParsers.js';
 
 test('parses Spotify Extended JSON, filters <30s skips and podcasts, aggregates across files', () => {
   const file1 = JSON.stringify([
@@ -136,4 +136,57 @@ test('parses Apple Music Play Activity CSV with quoted commas and 30s filter', (
   assert.equal(res.tracks[0].artist, 'Tyler, The Creator');
   assert.equal(res.tracks[0].album, 'IGOR');
   assert.equal(res.stats.skippedShortPlays, 1);
+});
+
+test('cleans YouTube Music video tags, skips non-music videos, and filters parsed tracks by plays/period', () => {
+  const takeout = JSON.stringify([
+    {
+      header: 'YouTube Music',
+      title: 'Watched Instant Crush (Official Video)',
+      titleUrl: 'https://www.youtube.com/watch?v=1',
+      subtitles: [{ name: 'Daft Punk - Topic' }],
+      time: '2026-02-10T12:00:00Z',
+      products: ['YouTube Music'],
+    },
+    {
+      header: 'YouTube Music',
+      title: 'Watched Instant Crush [Lyrics]',
+      titleUrl: 'https://www.youtube.com/watch?v=2',
+      subtitles: [{ name: 'Daft Punk - Topic' }],
+      time: '2026-02-11T12:00:00Z',
+      products: ['YouTube Music'],
+    },
+    {
+      header: 'YouTube Music',
+      title: 'Watched Old Song',
+      titleUrl: 'https://www.youtube.com/watch?v=3',
+      subtitles: [{ name: 'Daft Punk - Topic' }],
+      time: '2020-01-01T12:00:00Z',
+      products: ['YouTube Music'],
+    },
+    {
+      header: 'YouTube Music',
+      title: 'Watched Random Artist Full Album 1 Hour #shorts',
+      titleUrl: 'https://www.youtube.com/watch?v=4',
+      subtitles: [{ name: 'Spam - Topic' }],
+      time: '2026-02-12T12:00:00Z',
+      products: ['YouTube Music'],
+    },
+  ]);
+
+  const parsed = parseHistoryFiles([{ name: 'watch-history.json', text: takeout }]);
+  assert.equal(parsed.tracks.length, 2);
+  assert.equal(parsed.tracks[0].track, 'Instant Crush');
+  assert.equal(parsed.tracks[0].count, 2);
+
+  const onlyRepeated = filterParsedTracks(parsed.tracks, { minPlays: 2 });
+  assert.equal(onlyRepeated.tracks.length, 1);
+  assert.equal(onlyRepeated.tracks[0].track, 'Instant Crush');
+
+  const since2025 = filterParsedTracks(parsed.tracks, {
+    minPlays: 1,
+    sinceUts: Math.floor(Date.parse('2025-01-01T00:00:00Z') / 1000),
+  });
+  assert.equal(since2025.tracks.length, 1);
+  assert.equal(since2025.tracks[0].track, 'Instant Crush');
 });

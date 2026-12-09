@@ -1,8 +1,8 @@
-import { useState, useEffect, useRef, useCallback } from 'react';
+import { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import * as api from '../api';
-import { parseHistoryFiles } from '../utils/historyParsers';
+import { parseHistoryFiles, filterParsedTracks } from '../utils/historyParsers';
 import {
   IconArrowLeft,
   IconRefresh,
@@ -102,6 +102,8 @@ export default function Sync() {
   const [parsedData, setParsedData] = useState(null);
   const [parseError, setParseError] = useState('');
   const [selectedNames, setSelectedNames] = useState([]);
+  const [minPlays, setMinPlays] = useState(1);
+  const [period, setPeriod] = useState('all'); // 'all' | '1y' | '6m'
 
   // Last.fm state
   const [lastfmInput, setLastfmInput] = useState(() => user?.lastfm_username || '');
@@ -199,6 +201,8 @@ export default function Sync() {
     setParsedData(null);
     setParseError('');
     setSelectedNames([]);
+    setMinPlays(1);
+    setPeriod('all');
     if (fileInputRef.current) fileInputRef.current.value = '';
   };
 
@@ -238,14 +242,32 @@ export default function Sync() {
     }
   };
 
+  const hasTimestamps = useMemo(
+    () => Boolean(parsedData?.tracks?.some((t) => Number(t.last_played_uts || 0) > 0)),
+    [parsedData]
+  );
+
+  const filteredPreview = useMemo(() => {
+    if (!parsedData?.tracks?.length) return null;
+    const nowUts = Math.floor(Date.now() / 1000);
+    const sinceUts =
+      period === '6m'
+        ? nowUts - 180 * 24 * 60 * 60
+        : period === '1y'
+          ? nowUts - 365 * 24 * 60 * 60
+          : 0;
+    return filterParsedTracks(parsedData.tracks, { minPlays, sinceUts });
+  }, [parsedData, minPlays, period]);
+
   const handleStartImport = async () => {
-    if (!parsedData?.tracks?.length || isRunning) return;
+    const tracksToImport = filteredPreview?.tracks || [];
+    if (tracksToImport.length === 0 || isRunning) return;
     setSubmitting(true);
     setFeedback(null);
     try {
       const res = await api.importHistory({
         source: parsedData.source,
-        tracks: parsedData.tracks,
+        tracks: tracksToImport,
       });
       if (res?.job) {
         setSyncJob(res.job);
@@ -481,14 +503,68 @@ export default function Sync() {
 
           {parseError && <p className="text-xs text-statuserror">{parseError}</p>}
 
-          {parsedData && (
+          {parsedData && filteredPreview && (
             <div className="p-3 rounded-xl bg-inputbg/70 border border-borderc space-y-3">
               <div className="flex items-center justify-between gap-2 text-xs">
                 <span className="font-semibold text-main">{parsedData.formatLabel}</span>
                 <span className="text-muted">
-                  {parsedData.stats.uniqueTracks} canciones
-                  {parsedData.stats.uniqueAlbums > 0 ? ` · ${parsedData.stats.uniqueAlbums} álbumes` : ''}
+                  {filteredPreview.stats.uniqueTracks} canciones
+                  {filteredPreview.stats.uniqueAlbums > 0
+                    ? ` · ${filteredPreview.stats.uniqueAlbums} álbumes`
+                    : ''}
                 </span>
+              </div>
+
+              <div className="space-y-2 pt-1 border-t border-borderc/60">
+                {hasTimestamps && (
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] text-muted">Período</span>
+                    <div className="flex gap-1">
+                      {[
+                        { id: 'all', label: 'Todo' },
+                        { id: '1y', label: '1 año' },
+                        { id: '6m', label: '6 meses' },
+                      ].map((opt) => (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() => setPeriod(opt.id)}
+                          className={`px-2 py-0.5 rounded-md text-[11px] font-medium border transition-colors ${
+                            period === opt.id
+                              ? 'bg-primary text-onprimary border-primary'
+                              : 'bg-card text-muted border-borderc hover:text-main'
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11px] text-muted">Mín. escuchas</span>
+                  <div className="flex gap-1">
+                    {[
+                      { value: 1, label: '≥1' },
+                      { value: 2, label: '≥2' },
+                      { value: 3, label: '≥3' },
+                    ].map((opt) => (
+                      <button
+                        key={opt.value}
+                        type="button"
+                        onClick={() => setMinPlays(opt.value)}
+                        className={`px-2 py-0.5 rounded-md text-[11px] font-medium border transition-colors ${
+                          minPlays === opt.value
+                            ? 'bg-primary text-onprimary border-primary'
+                            : 'bg-card text-muted border-borderc hover:text-main'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
               </div>
 
               {parsedData.stats.skippedShortPlays > 0 && (
@@ -499,7 +575,7 @@ export default function Sync() {
 
               <button
                 type="button"
-                disabled={submitting || isRunning}
+                disabled={submitting || isRunning || filteredPreview.tracks.length === 0}
                 onClick={handleStartImport}
                 className="w-full py-2.5 rounded-xl bg-primary hover:bg-primaryhover disabled:opacity-50 text-onprimary text-xs font-bold flex items-center justify-center gap-2 transition-colors active:scale-[0.98]"
               >
@@ -508,7 +584,11 @@ export default function Sync() {
                 ) : (
                   <IconRefresh className="w-3.5 h-3.5" />
                 )}
-                <span>Importar historial</span>
+                <span>
+                  {filteredPreview.tracks.length === 0
+                    ? 'Ninguna canción coincide con el filtro'
+                    : 'Importar historial'}
+                </span>
               </button>
             </div>
           )}
