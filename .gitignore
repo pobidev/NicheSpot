@@ -6,3 +6,7 @@ data/
 *.db-wal
 *.db-shm
 .env
+.projectmem/events.jsonl
+.projectmem/watch.pid
+.projectmem/watch.log
+.projectmem/structure.json

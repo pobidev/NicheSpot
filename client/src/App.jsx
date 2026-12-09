@@ -1,11 +1,15 @@
+import { useEffect } from 'react';
 import { BrowserRouter, Routes, Route, Navigate, useLocation } from 'react-router-dom';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { ThemeProvider } from './context/ThemeContext';
+import { prefetchTabData } from './api';
+import { syncExistingPushSubscription } from './push';
 import BottomNav from './components/BottomNav';
 import Login from './pages/Login';
 import Search from './pages/Search';
 import Friends from './pages/Friends';
 import Profile from './pages/Profile';
+import Sync from './pages/Sync';
 
 function AnimatedRoutes() {
   const location = useLocation();
@@ -18,6 +22,7 @@ function AnimatedRoutes() {
         <Route path="/friends" element={<Friends />} />
         <Route path="/friends/:id" element={<Friends />} />
         <Route path="/profile" element={<Profile />} />
+        <Route path="/profile/sync" element={<Sync />} />
         <Route path="*" element={<Navigate to="/search" replace />} />
       </Routes>
     </main>
@@ -26,6 +31,13 @@ function AnimatedRoutes() {
 
 function AppRoutes() {
   const { token } = useAuth();
+
+  useEffect(() => {
+    if (token) {
+      prefetchTabData();
+      syncExistingPushSubscription();
+    }
+  }, [token]);
 
   if (!token) return <Login />;
 
