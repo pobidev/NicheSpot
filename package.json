@@ -1,0 +1,14 @@
+{
+  "name": "nichespot",
+  "version": "2.0.0",
+  "private": true,
+  "description": "Social music album tracker PWA with multi-provider search, listening history sync, ListenBrainz scrobbling, musical affinity, and Web Push notifications.",
+  "scripts": {
+    "install:all": "npm --prefix server ci && npm --prefix client ci",
+    "dev:server": "npm --prefix server run dev",
+    "dev:client": "npm --prefix client run dev",
+    "build": "npm --prefix client run build",
+    "test": "npm --prefix server test",
+    "check": "npm --prefix server run check && npm --prefix client run build"
+  }
+}
