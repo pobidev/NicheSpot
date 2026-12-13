@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'nichospot-affinity-test-'));
+const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'nichespot-affinity-test-'));
 process.env.DB_PATH = path.join(tmpDir, 'test.db');
 
 const {

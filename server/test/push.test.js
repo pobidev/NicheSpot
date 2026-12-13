@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'nichospot-push-test-'));
+const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'nichespot-push-test-'));
 process.env.DB_PATH = path.join(tmpDir, 'test.db');
 delete process.env.VAPID_PUBLIC_KEY;
 delete process.env.VAPID_PRIVATE_KEY;

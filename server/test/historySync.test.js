@@ -6,7 +6,7 @@ import path from 'node:path';
 import http from 'node:http';
 import express from 'express';
 
-const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'nichospot-history-test-'));
+const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'nichespot-history-test-'));
 process.env.DB_PATH = path.join(tmpDir, 'test.db');
 
 const { default: db } = await import('../src/db.js');

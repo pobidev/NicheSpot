@@ -1,6 +1,6 @@
 {
-  "name": "NichoSpot",
-  "short_name": "NichoSpot",
+  "name": "NicheSpot",
+  "short_name": "NicheSpot",
   "description": "Comparte y valora álbumes de música entre amigos",
   "start_url": "/",
   "display": "standalone",

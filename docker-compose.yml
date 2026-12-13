@@ -1,20 +1,26 @@
 services:
-  nichospot:
+  nichespot:
     build: .
     ports:
       - "${PORT:-3000}:3000"
     volumes:
-      - nichospot-data:/app/data
+      - nichespot-data:/app/data
     environment:
+      - NODE_ENV=production
       - PORT=3000
-      - JWT_SECRET=${JWT_SECRET:-change-me}
+      - JWT_SECRET=${JWT_SECRET:?Set a strong JWT_SECRET in .env}
+      - CORS_ORIGIN=${CORS_ORIGIN:-*}
       - LASTFM_API_KEY=${LASTFM_API_KEY:-}
       - LISTENBRAINZ_TOKEN=${LISTENBRAINZ_TOKEN:-}
-      - DB_PATH=/app/data/nichospot.db
+      - MUSICBRAINZ_USER_AGENT=${MUSICBRAINZ_USER_AGENT:-NicheSpot/2.0 (+https://github.com/pobidev/NicheSpot)}
+      - DB_PATH=/app/data/nichespot.db
       - VAPID_PUBLIC_KEY=${VAPID_PUBLIC_KEY:-}
       - VAPID_PRIVATE_KEY=${VAPID_PRIVATE_KEY:-}
-      - VAPID_SUBJECT=${VAPID_SUBJECT:-mailto:noreply@nichospot.app}
+      - VAPID_SUBJECT=${VAPID_SUBJECT:-mailto:noreply@nichespot.app}
+    security_opt:
+      - no-new-privileges:true
     restart: unless-stopped
 
 volumes:
-  nichospot-data:
+  nichespot-data:
+

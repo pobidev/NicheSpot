@@ -35,11 +35,18 @@ const DISCOVER_CATEGORIES = [
   { id: 'hidden_gem', label: 'Joyas ocultas' },
 ];
 
-const DISMISSED_STORAGE_KEY = 'nichospot_dismissed_discover';
+const DISMISSED_STORAGE_KEY = 'nichespot_dismissed_discover';
+const LEGACY_DISMISSED_STORAGE_KEY = 'nichospot_dismissed_discover';
 
 function readDismissedKeys() {
   try {
-    const raw = sessionStorage.getItem(DISMISSED_STORAGE_KEY);
+    const raw =
+      sessionStorage.getItem(DISMISSED_STORAGE_KEY) ||
+      sessionStorage.getItem(LEGACY_DISMISSED_STORAGE_KEY);
+    if (!sessionStorage.getItem(DISMISSED_STORAGE_KEY) && raw) {
+      sessionStorage.setItem(DISMISSED_STORAGE_KEY, raw);
+      sessionStorage.removeItem(LEGACY_DISMISSED_STORAGE_KEY);
+    }
     const arr = raw ? JSON.parse(raw) : [];
     return new Set(Array.isArray(arr) ? arr : []);
   } catch {

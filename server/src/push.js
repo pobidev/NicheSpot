@@ -8,7 +8,7 @@ function getOrCreateVapidKeys() {
 
   const envPublic = process.env.VAPID_PUBLIC_KEY?.trim();
   const envPrivate = process.env.VAPID_PRIVATE_KEY?.trim();
-  const subject = process.env.VAPID_SUBJECT?.trim() || 'mailto:noreply@nichospot.app';
+  const subject = process.env.VAPID_SUBJECT?.trim() || 'mailto:noreply@nichespot.app';
 
   let publicKey = envPublic;
   let privateKey = envPrivate;
@@ -93,7 +93,7 @@ export async function sendPushToUser(userId, payload, { sender = null } = {}) {
     getOrCreateVapidKeys();
     const sendFn = sender || ((sub, body) => sendNotification(sub, body));
     const serialized = JSON.stringify({
-      title: payload.title || 'NichoSpot',
+      title: payload.title || 'NicheSpot',
       body: payload.body || '',
       url: payload.url || '/',
       tag: payload.tag || undefined,

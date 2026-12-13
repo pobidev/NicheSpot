@@ -106,7 +106,7 @@ export default function Login() {
             </span>
           </div>
           <div>
-            <h1 className="text-2xl font-extrabold text-main tracking-tight">NichoSpot</h1>
+            <h1 className="text-2xl font-extrabold text-main tracking-tight">NicheSpot</h1>
             <p className="text-muted text-xs mt-0.5">
               Registra tus discos, puntúalos y compártelos con amigos
             </p>

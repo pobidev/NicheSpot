@@ -50,7 +50,7 @@ router.post('/unsubscribe', (req, res) => {
 router.post('/test', async (req, res) => {
   try {
     const result = await sendPushToUser(req.user.id, {
-      title: 'NichoSpot',
+      title: 'NicheSpot',
       body: 'Las notificaciones push están activas en este dispositivo.',
       url: '/profile',
       tag: 'push-test',

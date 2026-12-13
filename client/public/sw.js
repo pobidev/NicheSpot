@@ -1,4 +1,4 @@
-const CACHE_NAME = 'nichospot-v2';
+const CACHE_NAME = 'nichespot-v2';
 
 self.addEventListener('install', (e) => {
   e.waitUntil(
@@ -46,7 +46,7 @@ self.addEventListener('fetch', (e) => {
 });
 
 self.addEventListener('push', (e) => {
-  let data = { title: 'NichoSpot', body: '', url: '/', icon: '/icon-192.png' };
+  let data = { title: 'NicheSpot', body: '', url: '/', icon: '/icon-192.png' };
   if (e.data) {
     try {
       data = { ...data, ...e.data.json() };
@@ -59,12 +59,12 @@ self.addEventListener('push', (e) => {
     body: data.body || '',
     icon: data.icon || '/icon-192.png',
     badge: '/badge-96.png',
-    tag: data.tag || 'nichospot-notification',
+    tag: data.tag || 'nichespot-notification',
     renotify: true,
     data: { url: data.url || '/' },
   };
 
-  e.waitUntil(self.registration.showNotification(data.title || 'NichoSpot', options));
+  e.waitUntil(self.registration.showNotification(data.title || 'NicheSpot', options));
 });
 
 self.addEventListener('notificationclick', (e) => {
