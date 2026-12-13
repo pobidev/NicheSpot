@@ -1,5 +1,5 @@
 import { Router } from 'express';
-import db from '../db.js';
+import db, { parsePrivacySettings } from '../db.js';
 import { ingestListeningHistory, ingestSingleScrobble } from '../historySync.js';
 import { invalidateDiscoverCache } from '../recommendations.js';
 
@@ -24,18 +24,21 @@ export function createScrobbleRouter({ database = db, fetchImpl = fetch } = {}) 
     const token = extractToken(req);
     if (!token) return null;
     return database
-      .prepare('SELECT id, username FROM users WHERE scrobble_token = ?')
+      .prepare('SELECT id, username, privacy_settings FROM users WHERE scrobble_token = ?')
       .get(token);
   }
 
-  function findUserByUsernameOrToken(req) {
+  function resolveReadableUser(req) {
     const byToken = findUserByToken(req);
-    if (byToken) return byToken;
+    if (byToken) return { user: byToken, authorized: true };
     const uname = String(req.params?.username || '').trim();
-    if (!uname) return null;
-    return database
-      .prepare('SELECT id, username FROM users WHERE LOWER(username) = LOWER(?)')
+    if (!uname) return { user: null, authorized: false };
+    const byName = database
+      .prepare('SELECT id, username, privacy_settings FROM users WHERE LOWER(username) = LOWER(?)')
       .get(uname);
+    if (!byName) return { user: null, authorized: false };
+    const privacy = parsePrivacySettings(byName.privacy_settings);
+    return { user: byName, authorized: Boolean(privacy.show_recent_activity) };
   }
 
   router.get('/1/validate-token', (req, res) => {
@@ -146,8 +149,9 @@ export function createScrobbleRouter({ database = db, fetchImpl = fetch } = {}) 
 
   // ListenBrainz-compatible read endpoints queried by Pano Scrobbler / Web Scrobbler
   router.get('/1/user/:username/listens', (req, res) => {
-    const user = findUserByUsernameOrToken(req);
+    const { user, authorized } = resolveReadableUser(req);
     if (!user) return res.status(404).json({ code: 404, error: 'User not found' });
+    if (!authorized) return res.status(403).json({ code: 403, error: 'Listening activity is private' });
 
     const count = Math.min(100, Math.max(1, parseInt(req.query.count, 10) || 25));
     const maxTs = parseInt(req.query.max_ts, 10);
@@ -193,8 +197,9 @@ export function createScrobbleRouter({ database = db, fetchImpl = fetch } = {}) 
   });
 
   router.get('/1/user/:username/listen-count', (req, res) => {
-    const user = findUserByUsernameOrToken(req);
+    const { user, authorized } = resolveReadableUser(req);
     if (!user) return res.status(404).json({ code: 404, error: 'User not found' });
+    if (!authorized) return res.status(403).json({ code: 403, error: 'Listening activity is private' });
 
     const row = database
       .prepare('SELECT COALESCE(SUM(play_count), 0) as total FROM user_lastfm_tracks WHERE user_id = ?')
@@ -208,8 +213,9 @@ export function createScrobbleRouter({ database = db, fetchImpl = fetch } = {}) 
   });
 
   router.get('/1/user/:username/playing-now', (req, res) => {
-    const user = findUserByUsernameOrToken(req);
+    const { user, authorized } = resolveReadableUser(req);
     if (!user) return res.status(404).json({ code: 404, error: 'User not found' });
+    if (!authorized) return res.status(403).json({ code: 403, error: 'Listening activity is private' });
 
     const entry = nowPlayingByUser.get(Number(user.id));
     const isFresh = entry && Date.now() - entry.ts < NOW_PLAYING_TTL_MS;

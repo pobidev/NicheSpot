@@ -24,17 +24,25 @@ export const THEMES = [
   { id: 'mono', name: 'Monocromo', bg: '#f2f2f4', color: '#18181b', group: 'light' },
 ];
 
+const THEME_STORAGE_KEY = 'nichespot-theme';
+const LEGACY_THEME_KEYS = ['theme', 'nichospot-theme'];
+
 const ThemeContext = createContext(null);
 
 export function ThemeProvider({ children }) {
   const [theme, setThemeState] = useState(() => {
-    const saved = localStorage.getItem('theme');
+    const saved =
+      localStorage.getItem(THEME_STORAGE_KEY) ||
+      LEGACY_THEME_KEYS.map((k) => localStorage.getItem(k)).find(Boolean);
     return THEMES.some((t) => t.id === saved) ? saved : 'indigo';
   });
 
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme);
-    localStorage.setItem('theme', theme);
+    localStorage.setItem(THEME_STORAGE_KEY, theme);
+    for (const legacyKey of LEGACY_THEME_KEYS) {
+      localStorage.removeItem(legacyKey);
+    }
   }, [theme]);
 
   return (
@@ -45,3 +53,4 @@ export function ThemeProvider({ children }) {
 }
 
 export const useTheme = () => useContext(ThemeContext);
+

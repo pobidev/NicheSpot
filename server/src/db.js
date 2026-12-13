@@ -2,7 +2,7 @@ import Database from 'better-sqlite3';
 import { mkdirSync, existsSync } from 'fs';
 import { dirname } from 'path';
 
-const dbPath = process.env.DB_PATH || './data/nichospot.db';
+const dbPath = process.env.DB_PATH || './data/nichespot.db';
 const dir = dirname(dbPath);
 if (!existsSync(dir)) {
   mkdirSync(dir, { recursive: true });
@@ -65,16 +65,6 @@ db.exec(`
     pending_recommendation INTEGER NOT NULL DEFAULT 0 CHECK(pending_recommendation IN (0, 1)),
     updated_at TEXT DEFAULT (datetime('now')),
     UNIQUE(user_id, album_id)
-  );
-
-  CREATE TABLE IF NOT EXISTS user_album_tracks (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    user_album_id INTEGER NOT NULL REFERENCES user_albums(id) ON DELETE CASCADE,
-    track_title TEXT NOT NULL,
-    track_number INTEGER,
-    listened INTEGER NOT NULL DEFAULT 1 CHECK(listened IN (0, 1)),
-    created_at TEXT DEFAULT (datetime('now')),
-    UNIQUE(user_album_id, track_title)
   );
 
   CREATE TABLE IF NOT EXISTS favorite_tracks (
@@ -176,7 +166,7 @@ try {
          AND (rating IS NOT NULL OR (note IS NOT NULL AND TRIM(note) != ''))`
     ).run();
     db.prepare("DELETE FROM user_albums WHERE status = 'partially_listened'").run();
-    db.prepare('DELETE FROM user_album_tracks').run();
+    db.exec('DROP TABLE IF EXISTS user_album_tracks');
   })();
 } catch (migErr) {
   console.warn('Partial-status cleanup notice:', migErr.message);

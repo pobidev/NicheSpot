@@ -1,7 +1,13 @@
 import jwt from 'jsonwebtoken';
 
-function getJwtSecret() {
-  return process.env.JWT_SECRET || 'nichespot-dev-secret-key';
+const INSECURE_DEFAULTS = new Set(['', 'change-me', 'any_tring', 'nichospot-dev-secret', 'nichespot-dev-secret-key']);
+
+export function getJwtSecret() {
+  const secret = String(process.env.JWT_SECRET || '').trim();
+  if (process.env.NODE_ENV === 'production' && (!secret || INSECURE_DEFAULTS.has(secret))) {
+    throw new Error('JWT_SECRET must be set to a strong non-default secret in production');
+  }
+  return secret || 'nichespot-dev-secret-key';
 }
 
 export function generateToken(user) {

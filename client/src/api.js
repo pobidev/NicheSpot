@@ -49,7 +49,7 @@ async function api(path, options = {}) {
 
   const res = await fetch(`${API_BASE}${path}`, { ...options, headers });
 
-  if (res.status === 401) {
+  if (res.status === 401 && !path.startsWith('/api/auth/login') && !path.startsWith('/api/auth/register')) {
     clearCache();
     localStorage.removeItem('token');
     localStorage.removeItem('user');
@@ -101,7 +101,6 @@ function cachedGet(path, { force = false } = {}) {
 
 export const login = (data) => api('/api/auth/login', { method: 'POST', body: JSON.stringify(data) });
 export const register = (data) => api('/api/auth/register', { method: 'POST', body: JSON.stringify(data) });
-export const getMe = () => api('/api/auth/me');
 
 export const searchAlbums = (q, { type = 'artist', page = 1, limit = 18 } = {}) => {
   const params = new URLSearchParams({
@@ -113,16 +112,6 @@ export const searchAlbums = (q, { type = 'artist', page = 1, limit = 18 } = {}) 
   return api(`/api/albums/search?${params.toString()}`);
 };
 
-export const getAlbumTracklist = ({ artist, title, external_id, source, sync_lastfm = true }) => {
-  const params = new URLSearchParams({
-    artist: artist || '',
-    title: title || '',
-    ...(external_id ? { external_id } : {}),
-    ...(source ? { source } : {}),
-    sync_lastfm: sync_lastfm ? '1' : '0',
-  });
-  return api(`/api/albums/tracklist?${params.toString()}`);
-};
 export const getFeed = (opts) => cachedGet('/api/albums/feed', opts);
 export const getDiscoverAlbums = ({ refresh = false, ...opts } = {}) =>
   refresh ? api('/api/albums/discover?refresh=1') : cachedGet('/api/albums/discover', opts);
@@ -154,12 +143,8 @@ export const getProfile = (opts) => cachedGet('/api/profile', opts);
 export const updateProfile = (data) => api('/api/profile', { method: 'PUT', body: JSON.stringify(data) });
 export const updateFavorites = (albumIds) =>
   api('/api/profile/favorites', { method: 'PUT', body: JSON.stringify({ album_ids: albumIds }) });
-export const getFavoriteTracks = (opts) => cachedGet('/api/profile/favorite-tracks', opts);
-export const updateFavoriteTracks = (tracks) =>
-  api('/api/profile/favorite-tracks', { method: 'PUT', body: JSON.stringify({ tracks }) });
 export const syncLastfm = () => api('/api/profile/sync-lastfm', { method: 'POST' });
 export const cleanupSingles = () => api('/api/profile/cleanup-singles', { method: 'POST' });
-export const getLastfmSyncStatus = () => api('/api/profile/sync-status');
 export const getSyncStatus = () => api('/api/profile/sync-status');
 export const importHistory = (data) =>
   api('/api/profile/import-history', { method: 'POST', body: JSON.stringify(data) });

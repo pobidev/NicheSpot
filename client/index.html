@@ -6,10 +6,14 @@
     <meta name="theme-color" content="#030712" />
     <link rel="manifest" href="/manifest.webmanifest" />
     <link rel="icon" type="image/svg+xml" href="/default-cover.svg" />
-    <title>NichoSpot</title>
+    <title>NicheSpot</title>
     <script>
       (function() {
-        var t = localStorage.getItem('nichospot-theme') || 'indigo';
+        var t =
+          localStorage.getItem('nichespot-theme') ||
+          localStorage.getItem('theme') ||
+          localStorage.getItem('nichospot-theme') ||
+          'indigo';
         document.documentElement.setAttribute('data-theme', t);
       })();
     </script>
@@ -26,3 +30,4 @@
     </script>
   </body>
 </html>
+

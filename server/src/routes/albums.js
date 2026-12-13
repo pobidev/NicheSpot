@@ -272,12 +272,18 @@ function queryUserAlbums(targetUserId, { status, sort, q }) {
   return db.prepare(query).all(...params);
 }
 
-// Rate limiter para MusicBrainz (~1 req/s)
+// Serialized rate limiter for MusicBrainz (~1 req/s)
+let musicBrainzQueue = Promise.resolve();
 let lastMusicBrainzCall = 0;
+
 async function fetchMusicBrainzRateLimited(url) {
-  const wait = 1100 - (Date.now() - lastMusicBrainzCall);
-  if (wait > 0) await new Promise((r) => setTimeout(r, wait));
-  lastMusicBrainzCall = Date.now();
+  const slot = musicBrainzQueue.then(async () => {
+    const wait = 1100 - (Date.now() - lastMusicBrainzCall);
+    if (wait > 0) await new Promise((r) => setTimeout(r, wait));
+    lastMusicBrainzCall = Date.now();
+  });
+  musicBrainzQueue = slot.catch(() => {});
+  await slot;
 
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), 8500);
@@ -286,7 +292,8 @@ async function fetchMusicBrainzRateLimited(url) {
     return await fetch(url, {
       signal: controller.signal,
       headers: {
-        'User-Agent': process.env.MUSICBRAINZ_USER_AGENT || 'NichoSpot/1.0 (contacto@homelab.local)',
+        'User-Agent':
+          process.env.MUSICBRAINZ_USER_AGENT || 'NicheSpot/2.0 (+https://github.com/pobidev/NicheSpot)',
         Accept: 'application/json',
       },
     });
@@ -933,8 +940,9 @@ router.get('/feed', (req, res) => {
       if (visibleFeed.length >= 20) break;
     }
 
-    res.json(attachTracksToAlbums(visibleFeed));
-  } catch {
+    res.json(visibleFeed);
+  } catch (err) {
+    console.error('Error getting feed:', err);
     res.status(500).json({ error: 'Failed to get feed' });
   }
 });
