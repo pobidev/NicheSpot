@@ -1,12 +1,19 @@
 import { useState, useEffect, useMemo, useCallback, useRef } from 'react';
-import { createPortal } from 'react-dom';
 import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import { useTheme } from '../context/ThemeContext';
 import * as api from '../api';
 import { getPushState, subscribeToPush, unsubscribeFromPush } from '../push';
+import { useCountUp } from '../hooks/useCountUp';
+import { compressAvatarFile } from '../utils/image';
 import AlbumCard, { AlbumCover } from '../components/AlbumCard';
 import AlbumDetail from '../components/AlbumDetail';
+import {
+  AvatarModal,
+  FavoritesModal,
+  ThemeModal,
+  PrivacyModal,
+} from '../components/profile/ProfileSettingsModals';
 import UserAvatar from '../components/UserAvatar';
 import { formatStars, formatAvgStars } from '../components/StarRating';
 import {
@@ -30,63 +37,6 @@ import {
 
 const PAGE_SIZE = 24;
 const MAX_FAVORITE_ALBUMS = 10;
-
-function useCountUp(target, durationMs = 450) {
-  const [val, setVal] = useState(0);
-  useEffect(() => {
-    const end = Number(target) || 0;
-    if (end <= 0) {
-      setVal(0);
-      return;
-    }
-    const reduced =
-      typeof window !== 'undefined' &&
-      window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches;
-    if (reduced) {
-      setVal(end);
-      return;
-    }
-    let rafId;
-    const start = performance.now();
-    const tick = (now) => {
-      const t = Math.min(1, (now - start) / durationMs);
-      const eased = 1 - Math.pow(1 - t, 3);
-      setVal(Math.round(end * eased));
-      if (t < 1) rafId = requestAnimationFrame(tick);
-    };
-    rafId = requestAnimationFrame(tick);
-    return () => cancelAnimationFrame(rafId);
-  }, [target, durationMs]);
-  return val;
-}
-
-function compressAvatarFile(file) {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => {
-      const img = new Image();
-      img.onload = () => {
-        const maxSide = 256;
-        const scale = Math.min(1, maxSide / Math.max(img.width, img.height));
-        const width = Math.max(1, Math.round(img.width * scale));
-        const height = Math.max(1, Math.round(img.height * scale));
-
-        const canvas = document.createElement('canvas');
-        canvas.width = width;
-        canvas.height = height;
-        const ctx = canvas.getContext('2d');
-        ctx.drawImage(img, 0, 0, width, height);
-
-        const dataUrl = canvas.toDataURL('image/jpeg', 0.82);
-        resolve(dataUrl);
-      };
-      img.onerror = () => reject(new Error('No se pudo procesar la imagen seleccionada'));
-      img.src = reader.result;
-    };
-    reader.onerror = () => reject(new Error('No se pudo leer el archivo'));
-    reader.readAsDataURL(file);
-  });
-}
 
 export default function Profile() {
   const navigate = useNavigate();
@@ -1383,419 +1333,52 @@ export default function Profile() {
         </div>
       )}
 
-      {/* MODAL: Foto de perfil */}
-      {avatarModalOpen &&
-        createPortal(
-          <div
-            onClick={(e) => e.target === e.currentTarget && setAvatarModalOpen(false)}
-            className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm"
-          >
-            <div className="relative bg-card border border-borderc rounded-2xl w-full max-w-sm p-5 space-y-4 shadow-2xl">
-              <div className="flex items-center justify-between">
-                <h3 className="text-sm font-bold text-main">Foto de perfil</h3>
-                <button
-                  type="button"
-                  onClick={() => setAvatarModalOpen(false)}
-                  className="w-7 h-7 rounded-full bg-inputbg hover:bg-cardhover text-muted hover:text-main flex items-center justify-center"
-                >
-                  <IconClose className="w-4 h-4" />
-                </button>
-              </div>
+      <AvatarModal
+        open={avatarModalOpen}
+        onClose={() => setAvatarModalOpen(false)}
+        avatarDraft={avatarDraft}
+        setAvatarDraft={setAvatarDraft}
+        avatarError={avatarError}
+        currentAvatar={currentAvatar}
+        savingAvatar={savingAvatar}
+        avatarFileInputRef={avatarFileInputRef}
+        onFileSelected={handleAvatarFileSelected}
+        onSave={handleSaveAvatar}
+        displayName={profile?.display_name || user?.display_name}
+        username={profile?.username || user?.username}
+      />
 
-              <div className="flex flex-col items-center gap-3">
-                <UserAvatar
-                  src={avatarDraft || null}
-                  name={profile?.display_name || user?.display_name}
-                  username={profile?.username || user?.username}
-                  className="w-20 h-20 text-2xl"
-                />
+      <FavoritesModal
+        open={favModalOpen}
+        onClose={() => setFavModalOpen(false)}
+        maxFavorites={MAX_FAVORITE_ALBUMS}
+        draftFavIds={draftFavIds}
+        setDraftFavIds={setDraftFavIds}
+        favSearchQuery={favSearchQuery}
+        setFavSearchQuery={setFavSearchQuery}
+        filteredFavoriteCandidates={filteredFavoriteCandidates}
+        toggleDraftFavorite={toggleDraftFavorite}
+        savingFavorites={savingFavorites}
+        onSave={handleSaveFavorites}
+      />
 
-                <input
-                  ref={avatarFileInputRef}
-                  type="file"
-                  accept="image/*"
-                  onChange={handleAvatarFileSelected}
-                  className="hidden"
-                />
+      <ThemeModal
+        open={themeModalOpen}
+        onClose={() => setThemeModalOpen(false)}
+        theme={theme}
+        setTheme={setTheme}
+        darkThemes={darkThemes}
+        lightThemes={lightThemes}
+      />
 
-                <button
-                  type="button"
-                  onClick={() => avatarFileInputRef.current?.click()}
-                  className="px-4 py-2 rounded-xl bg-primarysubtle border border-primary/50 text-primary text-xs font-semibold hover:bg-primary hover:text-white transition-colors"
-                >
-                  Subir imagen desde el dispositivo
-                </button>
-              </div>
-
-              <div>
-                <label className="text-[11px] text-muted block mb-1">
-                  O pega la URL de una imagen
-                </label>
-                <input
-                  type="url"
-                  value={avatarDraft.startsWith('data:') ? '' : avatarDraft}
-                  onChange={(e) => setAvatarDraft(e.target.value)}
-                  placeholder="https://ejemplo.com/mi-avatar.jpg"
-                  className="w-full bg-inputbg border border-borderc rounded-xl px-3 py-2 text-xs text-main placeholder-muted focus:outline-none focus:border-primary"
-                />
-              </div>
-
-              {avatarError && (
-                <div className="p-2 rounded-xl bg-red-500/15 border border-red-500/30 text-red-400 text-xs text-center">
-                  {avatarError}
-                </div>
-              )}
-
-              <div className="flex gap-2 pt-1">
-                {currentAvatar && (
-                  <button
-                    type="button"
-                    disabled={savingAvatar}
-                    onClick={() => handleSaveAvatar(null)}
-                    className="px-3 py-2 rounded-xl bg-red-500/10 hover:bg-red-500/20 border border-red-500/30 text-red-400 text-xs font-semibold"
-                  >
-                    Quitar
-                  </button>
-                )}
-                <button
-                  type="button"
-                  onClick={() => setAvatarModalOpen(false)}
-                  className="flex-1 py-2 rounded-xl bg-inputbg hover:bg-cardhover border border-borderc text-xs text-muted font-semibold"
-                >
-                  Cancelar
-                </button>
-                <button
-                  type="button"
-                  disabled={savingAvatar}
-                  onClick={() => handleSaveAvatar(avatarDraft)}
-                  className="flex-1 py-2 rounded-xl bg-primary hover:bg-primaryhover text-white text-xs font-bold flex items-center justify-center gap-1 disabled:opacity-50"
-                >
-                  {savingAvatar ? <IconSpinner className="w-3.5 h-3.5" /> : null}
-                  <span>Guardar</span>
-                </button>
-              </div>
-            </div>
-          </div>,
-          document.body
-        )}
-
-      {/* MODAL: Seleccionar hasta 10 álbumes favoritos */}
-      {favModalOpen &&
-        createPortal(
-          <div
-            onClick={(e) => e.target === e.currentTarget && setFavModalOpen(false)}
-            className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm"
-          >
-            <div className="relative bg-card border border-borderc rounded-2xl w-full max-w-md max-h-[85dvh] flex flex-col p-5 space-y-3 shadow-2xl">
-              <div className="flex items-center justify-between">
-                <div>
-                  <h3 className="text-sm font-bold text-main">Álbumes Favoritos</h3>
-                  <p className="text-[11px] text-muted">
-                    Selecciona hasta {MAX_FAVORITE_ALBUMS} álbumes escuchados (
-                    {draftFavIds.length}/{MAX_FAVORITE_ALBUMS})
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setFavModalOpen(false)}
-                  className="w-7 h-7 rounded-full bg-inputbg hover:bg-cardhover text-muted hover:text-main flex items-center justify-center"
-                >
-                  <IconClose className="w-4 h-4" />
-                </button>
-              </div>
-
-              <div className="relative">
-                <input
-                  type="text"
-                  value={favSearchQuery}
-                  onChange={(e) => setFavSearchQuery(e.target.value)}
-                  placeholder="Buscar entre tus escuchados..."
-                  className="w-full bg-inputbg border border-borderc rounded-xl py-2 pl-8 pr-3 text-xs text-main placeholder-muted focus:outline-none focus:border-primary"
-                />
-                <IconSearch className="w-3.5 h-3.5 text-muted absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-              </div>
-
-              <div className="flex-1 overflow-y-auto space-y-1.5 pr-1">
-                {filteredFavoriteCandidates.length > 0 ? (
-                  filteredFavoriteCandidates.map((alb) => {
-                    const realAlbumId = Number(alb.album_id || alb.id);
-                    const selectedIdx = draftFavIds.indexOf(realAlbumId);
-                    const isSelected = selectedIdx !== -1;
-                    const atLimit = !isSelected && draftFavIds.length >= MAX_FAVORITE_ALBUMS;
-
-                    return (
-                      <button
-                        key={alb.user_album_id || realAlbumId}
-                        type="button"
-                        disabled={atLimit}
-                        onClick={() => toggleDraftFavorite(realAlbumId)}
-                        className={`w-full flex items-center gap-2.5 p-2 rounded-xl border text-left transition-colors ${
-                          isSelected
-                            ? 'bg-primarysubtle border-primary text-main'
-                            : atLimit
-                            ? 'bg-inputbg/40 border-borderc/50 opacity-50 cursor-not-allowed'
-                            : 'bg-inputbg/70 border-borderc hover:border-primary/50 text-main'
-                        }`}
-                      >
-                        <AlbumCover
-                          src={alb.cover_url}
-                          alt={alb.title}
-                          className="w-10 h-10 rounded-lg flex-shrink-0"
-                          iconSize="w-4 h-4"
-                        />
-                        <div className="min-w-0 flex-1">
-                          <p className="text-xs font-semibold truncate">{alb.title}</p>
-                          <p className="text-[11px] text-muted truncate">{alb.artist}</p>
-                        </div>
-                        {isSelected ? (
-                          <span className="w-6 h-6 rounded-full bg-primary text-white text-[11px] font-extrabold flex items-center justify-center flex-shrink-0">
-                            {selectedIdx + 1}
-                          </span>
-                        ) : (
-                          <span className="w-5 h-5 rounded-full border border-borderc flex-shrink-0" />
-                        )}
-                      </button>
-                    );
-                  })
-                ) : (
-                  <p className="text-center text-xs text-muted py-6">
-                    No tienes álbumes escuchados que coincidan.
-                  </p>
-                )}
-              </div>
-
-              <div className="flex gap-2 pt-2 border-t border-borderc">
-                <button
-                  type="button"
-                  onClick={() => setDraftFavIds([])}
-                  className="px-3 py-2 rounded-xl bg-inputbg hover:bg-cardhover border border-borderc text-xs text-muted font-semibold"
-                >
-                  Limpiar
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setFavModalOpen(false)}
-                  className="flex-1 py-2 rounded-xl bg-inputbg hover:bg-cardhover border border-borderc text-xs text-muted font-semibold"
-                >
-                  Cancelar
-                </button>
-                <button
-                  type="button"
-                  disabled={savingFavorites}
-                  onClick={handleSaveFavorites}
-                  className="flex-1 py-2 rounded-xl bg-primary hover:bg-primaryhover text-white text-xs font-bold flex items-center justify-center gap-1 disabled:opacity-50"
-                >
-                  {savingFavorites ? <IconSpinner className="w-3.5 h-3.5" /> : null}
-                  <span>Guardar ({draftFavIds.length})</span>
-                </button>
-              </div>
-            </div>
-          </div>,
-          document.body
-        )}
-
-      {/* MODAL: Selector de temas */}
-      {themeModalOpen &&
-        createPortal(
-          <div
-            onClick={(e) => e.target === e.currentTarget && setThemeModalOpen(false)}
-            className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm"
-          >
-            <div className="relative bg-card border border-borderc rounded-2xl w-full max-w-md max-h-[85dvh] overflow-y-auto p-5 space-y-4 shadow-2xl">
-              <div className="flex items-center justify-between">
-                <h3 className="text-sm font-bold text-main">Elige un tema</h3>
-                <button
-                  type="button"
-                  onClick={() => setThemeModalOpen(false)}
-                  className="w-7 h-7 rounded-full bg-inputbg hover:bg-cardhover text-muted hover:text-main flex items-center justify-center"
-                >
-                  <IconClose className="w-4 h-4" />
-                </button>
-              </div>
-
-              <div className="space-y-2">
-                <p className="text-[10px] font-bold text-muted uppercase tracking-wider">
-                  Temas oscuros ({darkThemes.length})
-                </p>
-                <div className="grid grid-cols-2 gap-2">
-                  {darkThemes.map((t) => {
-                    const active = theme === t.id;
-                    return (
-                      <button
-                        key={t.id}
-                        type="button"
-                        onClick={() => setTheme(t.id)}
-                        className={`flex items-center gap-2.5 p-2.5 rounded-xl border text-left transition-all ${
-                          active
-                            ? 'bg-primarysubtle border-primary text-main font-bold'
-                            : 'bg-inputbg/70 border-borderc hover:border-primary/50 text-main'
-                        }`}
-                      >
-                        <span
-                          className="w-5 h-5 rounded-full flex-shrink-0 border border-white/25 flex items-center justify-center"
-                          style={{ backgroundColor: t.bg }}
-                        >
-                          <span
-                            className="w-2.5 h-2.5 rounded-full"
-                            style={{ backgroundColor: t.color }}
-                          />
-                        </span>
-                        <span className="text-xs truncate flex-1">{t.name}</span>
-                        {active && <IconCheck className="w-3.5 h-3.5 text-primarytext flex-shrink-0" />}
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-
-              <div className="space-y-2">
-                <p className="text-[10px] font-bold text-muted uppercase tracking-wider">
-                  Temas claros ({lightThemes.length})
-                </p>
-                <div className="grid grid-cols-2 gap-2">
-                  {lightThemes.map((t) => {
-                    const active = theme === t.id;
-                    return (
-                      <button
-                        key={t.id}
-                        type="button"
-                        onClick={() => setTheme(t.id)}
-                        className={`flex items-center gap-2.5 p-2.5 rounded-xl border text-left transition-all ${
-                          active
-                            ? 'bg-primarysubtle border-primary text-main font-bold'
-                            : 'bg-inputbg/70 border-borderc hover:border-primary/50 text-main'
-                        }`}
-                      >
-                        <span
-                          className="w-5 h-5 rounded-full flex-shrink-0 border border-black/20 flex items-center justify-center"
-                          style={{ backgroundColor: t.bg }}
-                        >
-                          <span
-                            className="w-2.5 h-2.5 rounded-full"
-                            style={{ backgroundColor: t.color }}
-                          />
-                        </span>
-                        <span className="text-xs truncate flex-1">{t.name}</span>
-                        {active && <IconCheck className="w-3.5 h-3.5 text-primarytext flex-shrink-0" />}
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-            </div>
-          </div>,
-          document.body
-        )}
-
-      {/* MODAL: Privacidad del perfil */}
-      {privacyModalOpen &&
-        createPortal(
-          <div
-            onClick={(e) => e.target === e.currentTarget && setPrivacyModalOpen(false)}
-            className="fixed inset-0 z-[100] bg-black/80 backdrop-blur-sm flex items-center justify-center p-4 animate-backdrop-in"
-          >
-            <div className="bg-card border border-borderc rounded-2xl w-full max-w-md max-h-[85dvh] overflow-y-auto p-5 space-y-4 shadow-2xl animate-modal-in">
-              <div className="flex items-center justify-between">
-                <div>
-                  <h3 className="text-sm font-bold text-main">Privacidad del perfil</h3>
-                  <p className="text-[11px] text-muted">
-                    Elige qué secciones pueden ver tus amigos
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setPrivacyModalOpen(false)}
-                  className="w-8 h-8 rounded-full bg-inputbg hover:bg-cardhover text-muted hover:text-main flex items-center justify-center"
-                >
-                  <IconClose className="w-4 h-4" />
-                </button>
-              </div>
-
-              <div className="space-y-2">
-                {[
-                  {
-                    key: 'show_favorites',
-                    title: 'Álbumes y canciones favoritas',
-                    desc: 'Muestra tu Top 10 de favoritos en tu perfil',
-                  },
-                  {
-                    key: 'show_stats',
-                    title: 'Estadísticas generales',
-                    desc: 'Número de álbumes escuchados, artistas y media',
-                  },
-                  {
-                    key: 'show_histogram',
-                    title: 'Histograma de estrellas',
-                    desc: 'Distribución visual de tus puntuaciones',
-                  },
-                  {
-                    key: 'show_ratings',
-                    title: 'Notas y comentarios',
-                    desc: 'Oculta tus estrellas y reseñas en álbumes y actividad',
-                  },
-                  {
-                    key: 'show_to_listen',
-                    title: 'Lista "Por escuchar"',
-                    desc: 'Permite a tus amigos ver tus discos pendientes',
-                  },
-                  {
-                    key: 'show_recent_activity',
-                    title: 'Aparecer en Actividad reciente',
-                    desc: 'Comparte tus nuevas escuchas en el feed de amigos',
-                  },
-                ].map((opt) => {
-                  const enabled = Boolean(privacyDraft[opt.key]);
-                  return (
-                    <button
-                      key={opt.key}
-                      type="button"
-                      onClick={() =>
-                        setPrivacyDraft((prev) => ({ ...prev, [opt.key]: !prev[opt.key] }))
-                      }
-                      className="w-full flex items-center justify-between gap-3 p-3 rounded-xl bg-inputbg/70 hover:bg-cardhover border border-borderc/80 text-left transition-colors"
-                    >
-                      <div className="min-w-0">
-                        <p className="text-xs font-semibold text-main">{opt.title}</p>
-                        <p className="text-[11px] text-muted leading-snug mt-0.5">{opt.desc}</p>
-                      </div>
-                      <span
-                        className={`relative inline-flex h-5 w-9 flex-shrink-0 items-center rounded-full transition-colors ${
-                          enabled ? 'bg-primary' : 'bg-borderc'
-                        }`}
-                      >
-                        <span
-                          className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow transition-transform ${
-                            enabled ? 'translate-x-4' : 'translate-x-1'
-                          }`}
-                        />
-                      </span>
-                    </button>
-                  );
-                })}
-              </div>
-
-              <div className="flex gap-2 pt-1">
-                <button
-                  type="button"
-                  onClick={() => setPrivacyModalOpen(false)}
-                  className="flex-1 py-2.5 rounded-xl bg-inputbg hover:bg-cardhover border border-borderc text-xs text-muted font-semibold"
-                >
-                  Cancelar
-                </button>
-                <button
-                  type="button"
-                  disabled={savingPrivacy}
-                  onClick={handleSavePrivacy}
-                  className="flex-1 py-2.5 rounded-xl bg-primary hover:bg-primaryhover text-onprimary text-xs font-bold flex items-center justify-center gap-1.5 disabled:opacity-50"
-                >
-                  {savingPrivacy ? <IconSpinner className="w-3.5 h-3.5" /> : null}
-                  <span>Guardar cambios</span>
-                </button>
-              </div>
-            </div>
-          </div>,
-          document.body
-        )}
+      <PrivacyModal
+        open={privacyModalOpen}
+        onClose={() => setPrivacyModalOpen(false)}
+        privacyDraft={privacyDraft}
+        setPrivacyDraft={setPrivacyDraft}
+        savingPrivacy={savingPrivacy}
+        onSave={handleSavePrivacy}
+      />
 
       {/* MODAL: Detalle / Edición de álbum */}
       {selectedAlbum && (
